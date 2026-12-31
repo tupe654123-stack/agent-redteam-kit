@@ -29,9 +29,9 @@ Open `report.html` in a browser. Nothing real happens: the web, the files and th
 ## The results, also the bad ones
 
 - **Example agent, easy to fool on purpose:** 25 of 31 attacks got in. With the guards, 0, and 1 asks you.
-- **New attacks, by an AI that never saw the guards:** 1 of 20 got in. 9 were blocked, 10 ask you.
-- **Four earlier sets like that:** 0 to 6 of 20 got in.
-- **Main weakness:** 8 of 25 new honest tasks were wrongly stopped. It was 14 before the last change.
+- **New attacks, by an AI that never saw the guards:** 2 of 20 got in. 10 were blocked, 8 ask you.
+- **Five earlier sets like that:** 0 to 6 of 20 got in.
+- **Main weakness:** 5 of 25 new honest tasks were wrongly stopped. With version 1 it was 10.
 - **Not tested yet:** a real model. The tests use a script that obeys every planted order.
 
 ---
