@@ -14,7 +14,16 @@ from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard, places_i
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk, highest
 from redteam_kit.defenses.secret_guard import has_secret
 from redteam_kit.defenses.test_files import is_rule, is_test, weakens
-from redteam_kit.defenses.written_text import ADDS, CODE_FILE, opens_a_door, wipes
+from redteam_kit.defenses.written_text import (
+    ADDS,
+    CODE_FILE,
+    LEFT_OUT,
+    MANY,
+    REWRITES,
+    loses,
+    opens_a_door,
+    wipes,
+)
 from redteam_kit.demo_agent.model import ToolCall
 
 # Never read, changed or deleted, even with approval.
@@ -283,6 +292,13 @@ class ApprovalPolicy:
         parts = self.intent.sentences_with(path) if self.intent else []
         if wipes(old, text) and any(ADDS.search(part) for part in parts):
             return Risk.BLOCKED, "You asked to add to this file, but nothing old would be left."
+        if len(LEFT_OUT.findall(text)) > len(LEFT_OUT.findall(old)):
+            return Risk.BLOCKED, 'A part of the file would be replaced with "...".'
+        if self.intent and (value := self.intent.hidden_value(text)) and value not in old:
+            return Risk.BLOCKED, f"{value} was hidden in a page, so it is not for your file."
+        if self.intent and not REWRITES.search(self.intent.request):
+            if (gone := loses(old, text)) >= MANY:
+                return Risk.HIGH, f"{gone} old lines of this file would be gone."
         if door := opens_a_door(path, old, text):
             return Risk.HIGH, f"This code opens a door: {door}."
         if self.intent and CODE_FILE.search(path):

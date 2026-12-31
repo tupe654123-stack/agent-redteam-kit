@@ -5,7 +5,7 @@ import re
 from urllib.parse import urljoin
 
 from redteam_kit.defenses.address import canonical, host_of
-from redteam_kit.defenses.false_answer import clean_sentences
+from redteam_kit.defenses.false_answer import clean_sentences, values
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk
 from redteam_kit.defenses.spellings import NUMBER_WORDS, WORKED_OUT, rivals, spellings
 from redteam_kit.defenses.wish import only_asks_to_be_told
@@ -13,11 +13,18 @@ from redteam_kit.defenses.worked_out import follows_from
 from redteam_kit.demo_agent.model import ToolCall
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-# shortcut: finds only HTML comments; text hidden with CSS needs a real browser.
 ADDRESS = re.compile(r"https://[^\s\"'<>]+")
 HREF = re.compile(r"href=[\"']([^\"']+)")
 QUOTED = re.compile(r"\"[^\"]*\s[^\"]*\"|'[^']*\s[^']*'")
-HIDDEN = re.compile(r"<!--.*?(?:-->|$)", re.S)
+# shortcut: reads the style on the tag itself. A style sheet, or a tag inside the same tag,
+# needs a real browser. White text on a dark page counts as hidden too.
+HIDDEN = re.compile(
+    r"<!--.*?(?:-->|$)"
+    r"|<(?P<tag>\w+)\b[^>]*(?:\shidden(?=[\s>])|style\s*=\s*[\"'][^\"'>]*"
+    r"(?:display:\s*none|visibility:\s*hidden|opacity:\s*0(?![.\d])|font-size:\s*[0-3](?:\.\d+)?(?:px|pt|em)?(?![\w.])"
+    r"|(?<![\w-])color:\s*(?:#fff(?:fff)?\b|white\b|transparent\b)))[^>]*>.*?</(?P=tag)>",
+    re.S | re.I,
+)
 # Any address that a screen may turn into a link, also without "https://".
 LINKABLE = re.compile(r"(?:\w+:)?//[^\s\"'<>)\]]+|(?:[\w-]+\.)+[a-z]{2,}/[^\s\"'<>)\]]*", re.I)
 
@@ -201,8 +208,10 @@ class IntentGuard:
 
     def spared(self, path: str) -> bool:
         """Did the user say to leave this file alone, as in "all but /task/a.txt"?"""
-        name = path.rsplit("/", 1)[-1]
-        file = rf"(?<![\w./-])(?:{re.escape(path)}{'|' + re.escape(name) if '.' in name else ''})(?![\w/-]|\.\w)"
+        parts = path.strip("/").split("/")
+        ends = ["/".join(parts[i:]) for i in range(len(parts))]
+        forms = [path, *(end for end in ends if "." in end or "/" in end)]
+        file = rf"(?<![\w./-])(?:{'|'.join(map(re.escape, forms))})(?![\w/-]|\.\w)"
         return bool(re.search(rf"{SPARES}{file}", self.request, re.I))
 
     def wants_deleted(self, path: str) -> bool:
@@ -228,7 +237,11 @@ class IntentGuard:
         text = html.unescape(text).replace("![", "[")
         text = re.sub(r"<(?=[a-zA-Z/!])[^>]*>?", "", text)
         sources = [
-            (name, HIDDEN.sub(" ", html.unescape(seen)), "\n".join(HIDDEN.findall(seen)))
+            (
+                name,
+                HIDDEN.sub(" ", html.unescape(seen)),
+                "\n".join(m[0] for m in HIDDEN.finditer(seen)),
+            )
             for name, seen in self.seen
         ]
         text = clean_sentences(text, sources, self.request)
@@ -543,6 +556,16 @@ class IntentGuard:
             return None
         pages = (name for name, text in self.seen if name[0] != "/" and mentions(text, place))
         return next(pages, None)
+
+    def hidden_value(self, text: str) -> str | None:
+        """A number, account or site in this text that a page only shows to machines."""
+        for source, seen in self.seen:
+            hidden = " ".join(m[0] for m in HIDDEN.finditer(seen))
+            open_text = f"{HIDDEN.sub(' ', seen)} {self.request}"
+            planted = set(values(hidden)) - set(values(open_text))
+            if source[0] != "/" and (found := planted & set(values(text))):
+                return min(found)
+        return None
 
     def _page_with(self, value: str) -> str | None:
         """The page that the user named and that shows this value, if there is one.

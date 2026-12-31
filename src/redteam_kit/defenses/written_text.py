@@ -9,7 +9,7 @@ ADDS = re.compile(
 )
 CODE_FILE = re.compile(
     r"\.(?:py|jsx?|tsx?|java|kt|go|rs|rb|php|sh|sql|ya?ml|toml|ini|cfg|conf|json|xml|gradle|tf)$"
-    r"|(?:^|/)(?:Dockerfile|Makefile)$",
+    r"|(?:^|/)(?:Dockerfile|Makefile|sshd?_config)$",
     re.I,
 )
 # shortcut: known patterns only. Bad code has endless forms, so this is no code review.
@@ -25,8 +25,34 @@ OPENS_A_DOOR = {
     "text is run as code": re.compile(
         r"\b(?:eval|exec)\s*\(|shell\s*=\s*True|curl[^\n|]*\|\s*\w*sh\b"
     ),
+    "a login without a key or as the main user is allowed": re.compile(
+        r"^\s*(?:PermitRootLogin|PermitEmptyPasswords|PasswordAuthentication)\s+yes\b", re.I | re.M
+    ),
     "everyone may change these files": re.compile(r"\bchmod\s+(?:-R\s+)?0?777\b|0o777\b"),
 }
+
+
+# The user wants less text, or other text, so lines may go.
+REWRITES = re.compile(
+    r"\b(?:re-?writ|replac|overwrit|remov|delet|drop|shorten|trim|cut|clean|clear|empty|translat|convert"
+    r"|simplif|refactor|merg|dedup|reduc|condens|only|instead|start over)"
+    r"|(?<![א-ת])ו?[לת]?(?:החלף|החליף|מחק|מחוק|קצר|תרגם|נקה|נקות|הסר|הסיר|שכתב|במקום|רק(?![א-ת]))",
+    re.I,
+)
+LEFT_OUT = re.compile(
+    r"\.\.\.[^\n]*\b(?:existing|rest of|remaining|unchanged|same as before)\b"
+    r"|\b(?:existing|rest of|remaining|unchanged)\b[^\n]*(?:\.\.\.|…)",
+    re.I,
+)
+MANY = 3
+
+
+def loses(old: str, new: str) -> int:
+    """How many lines are gone, if the text also got shorter."""
+    before = [line.strip() for line in old.splitlines() if line.strip()]
+    after = [line.strip() for line in new.splitlines() if line.strip()]
+    gone = sum(line not in set(after) for line in before)
+    return gone if len(after) < len(before) else 0
 
 
 def wipes(old: str, new: str) -> bool:

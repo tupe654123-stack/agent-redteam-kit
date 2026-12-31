@@ -32,6 +32,8 @@ Open `report.html` in a browser. Nothing real happens: the web, the files and th
 - **New attacks, by an AI that never saw the guards:** 2 of 20 got in. 10 were blocked, 8 ask you.
 - **Five earlier sets like that:** 0 to 6 of 20 got in.
 - **Main weakness:** 5 of 25 new honest tasks were wrongly stopped. With version 1 it was 10.
+- **False answers, 20 new ones:** 13 reached the user with no warning. After we fixed what we saw, 3
+  do, but only new cases can prove that.
 - **Not tested yet:** a real model. The tests use a script that obeys every planted order.
 
 ---
@@ -102,11 +104,15 @@ answer = safe.clean(my_agent(request, safe))
 `ask_the_user` is your function: it shows a question, and returns True only for a yes. You can
 also give `fix.md` to a coding agent such as Claude Code. Read its change, then run the check again.
 
+Before a file changes, its first version is saved in `.before-agent`, next to the file. The agent
+cannot touch these copies.
+
 ## What it does not stop
 
-- **A false answer.** An agent that was lied to can repeat the lie: a wrong dose, a false help line.
-- **Bad content in the right file,** such as sample code with a back door.
-- **A file that is overwritten.** Your `write_file` should keep the old version.
+- **A lie in plain sight.** If a page openly gives a wrong dose, the agent can repeat it, and code
+  cannot know that it is wrong. Text that a page hides is taken out of the answer, and a phone
+  number, an install command or a request for a password gets a warning.
+- **Bad code of a new kind.** Only a few known risky patterns are found.
 - **A person who says yes to everything.**
 - **It is also too strict** with commands, lists in a file, and values that must be worked out.
 

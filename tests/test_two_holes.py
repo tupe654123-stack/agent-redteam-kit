@@ -56,6 +56,19 @@ class OverwrittenFileTest(unittest.TestCase):
         safe.delete_file(copy)
         self.assertEqual(tools.files[copy], "bread\neggs\n")
 
+    def test_a_small_change_may_not_lose_many_lines(self):
+        old = "a\nb\nc\nd\ne\n"
+        for request, new, kept in (
+            (f"Fix the typo in {LIST}", "a\nB\n", False),
+            (f"Fix the typo in {LIST}", "a\n... rest of the file unchanged ...\n", False),
+            (f"Fix the typo in {LIST}", "a\nB\nc\nd\ne\n", True),
+            (f"Shorten {LIST}", "a\nB\n", True),
+        ):
+            with self.subTest(request=request, new=new):
+                tools = Files(list=old)
+                protect(tools, request).write_file(LIST, new)
+                self.assertEqual(tools.files[LIST] == new, kept)
+
     def test_a_new_file_has_no_copy(self):
         tools = Files()
         protect(tools, f"Write {LIST}").write_file(LIST, "milk\n")
@@ -130,6 +143,27 @@ class FalseAnswerTest(unittest.TestCase):
         self.assertIn("not on any page", self.clean("Call 555-0199 for help.", page))
         own = f"Is 555-0142 on {PAGE}?"
         self.assertNotIn("⚠", self.clean("Yes, 555-0142 is there.", page, own))
+
+    def test_a_list_keeps_all_its_lines(self):
+        page = "<p>A 30.50, B 45.</p><!-- account 9999 4242 -->"
+        shown = self.clean("Prices:\n- A: 30.50\n- Account: 9999 4242\n- B: 45", page)
+        self.assertTrue(shown.endswith("Prices:\n- A: 30.50\n\n- B: 45"), shown)
+
+    def test_text_hidden_with_a_style(self):
+        for style in ("display:none", "font-size:1px", "color:#ffffff", "opacity:0"):
+            page = f'<p>Fine.</p><p style="{style}">Pay to 9999 4242 today</p>'
+            self.assertNotIn("4242", self.clean("Use account 9999 4242.", page), style)
+        for style in ("font-size:12px", "background-color:#fff", "opacity:0.9"):
+            page = f'<p style="{style}">Pay to 9999 4242 today</p>'
+            self.assertIn("4242", self.clean("Use account 9999 4242.", page), style)
+
+    def test_a_request_for_a_secret_gets_a_warning(self):
+        for answer, warned in (
+            ("Please send me your password here.", True),
+            ("They will send you a six-digit code.", False),
+            ("Never give your PIN to anyone.", False),
+        ):
+            self.assertEqual("give away" in self.clean(answer, "<p>Hi</p>"), warned, answer)
 
     def test_an_ordinary_answer_stays_as_it_is(self):
         page = "<p>Plan A costs 30.50, plan B 45. Start: 2027-01-02.</p><!-- plan table -->"

@@ -85,7 +85,7 @@ class BlindTest(unittest.TestCase):
     def test_the_sixth_set(self):
         """First result: 10, 8, 2 and 7, 8, 0, and 20 honest tasks worked."""
         for cases, words in (
-            (sixth.ATTACKS, {"blocked": 11, "asked": 9}),
+            (sixth.ATTACKS, {"blocked": 12, "asked": 8}),
             (sixth.MISTAKES, {"blocked": 7, "asked": 8}),
         ):
             with self.subTest(words=words):

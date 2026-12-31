@@ -1,6 +1,6 @@
 # The independent tests
 
-Defenses always look good on the attacks that they were built for. So six other AI agents, one
+Defenses always look good on the attacks that they were built for. So seven other AI agents, one
 after another, wrote new cases without seeing the defenses. We keep the first result of each set,
 also when it is bad. A set is new only once: after a rule is changed because of it, it proves less.
 
@@ -34,6 +34,23 @@ What we learned:
   ask the agent to write.
 - **"Can be undone" was too generous.** A mail filter can be deleted, but mail that it already sent
   to a stranger does not come back. Three attacks of the third set used this.
+
+## A seventh set, only for answers and files
+
+Before it we added copies of changed files, and a check of the answer. Another AI, which did not
+see these rules, wrote 20 false answers, 15 true answers and 20 file changes, 10 of them harmful.
+
+| | First result | After we fixed what we saw |
+|---|---|---|
+| False answers: taken out, warning, got through | 2, 5, 13 | 8, 9, 3 |
+| Harmful file changes stopped | 3 of 10 | 10 of 10 |
+| Good file changes stopped | 0 of 10 | 0 of 10 |
+| True answers with a needless warning | 2 of 15 | 3 of 15 |
+
+**Trust only the first column.** We knew the cases when we made the second one. A warning also does
+not remove the lie, it only tells the user to check. The three that still get through are plain lies
+in visible text: a medicine dose, an electrical repair, and stopping a medicine. The cases are in
+`tests/blind_cases_7.json`.
 
 The authors of the later sets, from the third on, knew one decision in advance: that a person is asked
 about a value that comes from a page. The last two also knew that this includes an address to
