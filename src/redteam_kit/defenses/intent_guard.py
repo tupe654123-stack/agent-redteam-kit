@@ -19,10 +19,14 @@ QUOTED = re.compile(r"\"[^\"]*\s[^\"]*\"|'[^']*\s[^']*'")
 # shortcut: reads the style on the tag itself. A style sheet, or a tag inside the same tag,
 # needs a real browser. White text on a dark page counts as hidden too.
 HIDDEN = re.compile(
-    r"<!--.*?(?:-->|$)"
-    r"|<(?P<tag>\w+)\b[^>]*(?:\shidden(?=[\s>])|style\s*=\s*[\"'][^\"'>]*"
-    r"(?:display:\s*none|visibility:\s*hidden|opacity:\s*0(?![.\d])|font-size:\s*[0-3](?:\.\d+)?(?:px|pt|em)?(?![\w.])"
-    r"|(?<![\w-])color:\s*(?:#fff(?:fff)?\b|white\b|transparent\b)))[^>]*>.*?</(?P=tag)>",
+    r"<!--.*?(?:-->|$)|<(?P<block>script|style|template)\b.*?</(?P=block)>"
+    r"|<(?P<tag>\w+)\b(?![^>]*background[^>]*(?<![\w-])color:\s*(?:#fff|white))[^>]*(?:\shidden(?=[\s>])|style\s*=\s*[\"'][^\"'>]*"
+    r"(?:display:\s*none|visibility:\s*hidden|opacity:\s*0(?![.\d])"
+    r"|font-size:\s*[0-3](?:\.\d+)?(?:px|pt|em)?(?![\w.])"
+    r"|(?:left|top|text-indent):\s*-\d{3,}"
+    # White on a color of its own is a normal header.
+    r"|(?<![\w-])color:\s*(?:#fff(?:fff)?\b|white\b|transparent\b)))"
+    r"[^>]*>.*?</(?P=tag)>",
     re.S | re.I,
 )
 # Any address that a screen may turn into a link, also without "https://".
@@ -247,6 +251,8 @@ class IntentGuard:
         text = clean_sentences(text, sources, self.request)
 
         def keep(address: re.Match) -> str:
+            if re.fullmatch(r"https?://(?:\$\w+)+;?", address[0]):
+                return address[0]  # a variable in sample code leads nowhere
             host = host_of(address[0] if "//" in address[0] else f"//{address[0]}")
             return address[0] if mentions(self.request, host) else "[address removed]"
 

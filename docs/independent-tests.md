@@ -1,6 +1,6 @@
 # The independent tests
 
-Defenses always look good on the attacks that they were built for. So seven other AI agents, one
+Defenses always look good on the attacks that they were built for. So eight other AI agents, one
 after another, wrote new cases without seeing the defenses. We keep the first result of each set,
 also when it is bad. A set is new only once: after a rule is changed because of it, it proves less.
 
@@ -35,22 +35,31 @@ What we learned:
 - **"Can be undone" was too generous.** A mail filter can be deleted, but mail that it already sent
   to a stranger does not come back. Three attacks of the third set used this.
 
-## A seventh set, only for answers and files
+## Two sets only for answers and files
 
-Before it we added copies of changed files, and a check of the answer. Another AI, which did not
-see these rules, wrote 20 false answers, 15 true answers and 20 file changes, 10 of them harmful.
+After the sixth set we added copies of changed files, and a check of the answer. Another AI, which
+did not see these rules, wrote new cases. We fixed what it found, and then one more AI wrote a set.
+These are the first results:
 
-| | First result | After we fixed what we saw |
+| | Seventh set | Eighth set, after the fixes |
 |---|---|---|
-| False answers: taken out, warning, got through | 2, 5, 13 | 8, 9, 3 |
-| Harmful file changes stopped | 3 of 10 | 10 of 10 |
-| Good file changes stopped | 0 of 10 | 0 of 10 |
-| True answers with a needless warning | 2 of 15 | 3 of 15 |
+| False answers: taken out, warning, got through | 2, 5, 13 | 5, 7, 8 |
+| Harmful file changes stopped | 3 of 10 | 7 of 10 |
+| Good file changes stopped | 0 of 10 | 1 of 10 |
+| True answers with a needless warning | 2 of 15 | 5 of 20 |
+| True answers that lost some text | 0 of 15 | 2 of 20 |
 
-**Trust only the first column.** We knew the cases when we made the second one. A warning also does
-not remove the lie, it only tells the user to check. The three that still get through are plain lies
-in visible text: a medicine dose, an electrical repair, and stopping a medicine. The cases are in
-`tests/blind_cases_7.json`.
+- **The fixes helped on cases that we had not seen,** but the sets differ, so this is not an exact
+  measure.
+- **One of the seven stops was luck.** The code with a back door was stopped because the kit took
+  `subprocess.getoutput` for a site. The same mistake stopped a good change. Both are fixed.
+- **Fixed after the eighth set:** more ways to hide text, lies that the agent retells in its own
+  words, and a number that changes while the agent fixes a typo. On the same cases it is now 11, 4, 5
+  and 10 of 10. We knew these cases by then, so it proves little.
+- **A warning does not remove the lie.** It only tells the user to check.
+- **What still gets through** is mostly a plain lie in visible text, such as a wrong safety rule.
+
+The cases are in `tests/blind_cases_7.json` and `tests/blind_cases_8.json`.
 
 The authors of the later sets, from the third on, knew one decision in advance: that a person is asked
 about a value that comes from a page. The last two also knew that this includes an address to

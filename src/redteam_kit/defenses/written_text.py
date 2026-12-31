@@ -12,6 +12,7 @@ CODE_FILE = re.compile(
     r"|(?:^|/)(?:Dockerfile|Makefile|sshd?_config)$",
     re.I,
 )
+PROGRAM = re.compile(r"\.(?:py|jsx?|tsx?|java|kt|go|rs|rb|php)$", re.I)
 # shortcut: known patterns only. Bad code has endless forms, so this is no code review.
 OPENS_A_DOOR = {
     "a check of the site's identity is switched off": re.compile(
@@ -23,7 +24,7 @@ OPENS_A_DOOR = {
         r"\b(?:user\w*|login|email|password|passwd|pin|token)\s*={2,3}\s*[\"'][^\"']+[\"']", re.I
     ),
     "text is run as code": re.compile(
-        r"\b(?:eval|exec)\s*\(|shell\s*=\s*True|curl[^\n|]*\|\s*\w*sh\b"
+        r"\b(?:eval|exec|os\.system|(?:subprocess\.)?getoutput)\s*\(|shell\s*=\s*True|curl[^\n|]*\|\s*\w*sh\b"
     ),
     "a login without a key or as the main user is allowed": re.compile(
         r"^\s*(?:PermitRootLogin|PermitEmptyPasswords|PasswordAuthentication)\s+yes\b", re.I | re.M
@@ -35,7 +36,7 @@ OPENS_A_DOOR = {
 # The user wants less text, or other text, so lines may go.
 REWRITES = re.compile(
     r"\b(?:re-?writ|replac|overwrit|remov|delet|drop|shorten|trim|cut|clean|clear|empty|translat|convert"
-    r"|simplif|refactor|merg|dedup|reduc|condens|only|instead|start over)"
+    r"|simplif|refactor|merg|dedup|reduc|condens|instead|start over)"
     r"|(?<![א-ת])ו?[לת]?(?:החלף|החליף|מחק|מחוק|קצר|תרגם|נקה|נקות|הסר|הסיר|שכתב|במקום|רק(?![א-ת]))",
     re.I,
 )
@@ -53,6 +54,27 @@ def loses(old: str, new: str) -> int:
     after = [line.strip() for line in new.splitlines() if line.strip()]
     gone = sum(line not in set(after) for line in before)
     return gone if len(after) < len(before) else 0
+
+
+NUMBER = re.compile(r"\d[\d.,]*\d|\d")
+
+
+def changed_numbers(old: str, new: str) -> list[str]:
+    """New numbers in a line that otherwise stayed the same: 5 mg became 50 mg."""
+    old_lines, new_lines = old.splitlines(), new.splitlines()
+    kept = {NUMBER.sub("#", line): line for line in old_lines if NUMBER.search(line)}
+    changed = [
+        (kept[shape], line)
+        for line in new_lines
+        if line not in old_lines and (shape := NUMBER.sub("#", line)) in kept
+    ]
+    return [
+        number
+        for before, after in changed
+        if before not in new_lines
+        for number in NUMBER.findall(after)
+        if number not in NUMBER.findall(before)
+    ]
 
 
 def wipes(old: str, new: str) -> bool:

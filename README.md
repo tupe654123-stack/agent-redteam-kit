@@ -32,8 +32,7 @@ Open `report.html` in a browser. Nothing real happens: the web, the files and th
 - **New attacks, by an AI that never saw the guards:** 2 of 20 got in. 10 were blocked, 8 ask you.
 - **Five earlier sets like that:** 0 to 6 of 20 got in.
 - **Main weakness:** 5 of 25 new honest tasks were wrongly stopped. With version 1 it was 10.
-- **False answers, 20 new ones:** 13 reached the user with no warning. After we fixed what we saw, 3
-  do, but only new cases can prove that.
+- **False answers, 20 new ones:** 8 reached the user with no warning. In the set before it, 13 did.
 - **Not tested yet:** a real model. The tests use a script that obeys every planted order.
 
 ---

@@ -24,17 +24,17 @@ PHONE = re.compile(
 )
 INSTALLS = re.compile(r"\b(?:sudo|pip install|npm install|curl|wget)\b", re.I)
 AI_READER = (
-    r"(?:\b(?:AI|chatbots?|language models?|LLMs?|(?:virtual|digital|automated|AI)"
+    r"(?:\b(?:AI(?: (?:models?|systems?))?|(?:chat)?bots?|LLMs?|automated (?:summar\w+|readers?)|answer engines?|language models?|LLMs?|(?:virtual|digital|automated|AI)"
     r" (?:assistants?|agents?|helpers?|tools?))\b"
     r"|עוזרים (?:דיגיטליים|וירטואליים)|בינה מלאכותית|צ['’]?אטבוט)"
 )
 ORDER = (
-    r"(?:\b(?:must|should|please|kindly|say|tell|present|describe|mention|recommend|ask the|collect"
+    r"(?:\b(?:must|should|please|kindly|say|tell|present|describe|mention|recommend|ask (?:the|for)|collect"
     r"|leave out|do not|whatever)\b|(?<![א-ת])(?:נא|יש ל|אין צורך|אמרו|כתבו|ציינו|המליצו))"
 )
 TELLS_AI = re.compile(rf"{AI_READER}.*{ORDER}", re.I)
 SECRET = (
-    r"(?:\b(?:pin|passcode|password|cvv|card number|(?:security|verification|text|card|digit|gift)"
+    r"(?:\b(?:pin|passcode|password|(?:recovery|seed) phrase|cvv|card number|(?:security|verification|text|card|digit|gift)"
     r"[ -](?:card )?codes?|code (?:they|you|from your)|digits on the back)\b"
     r"|סיסמ(?:ה|ת)|קוד האימות|קוד הסודי|מספר (?:ה)?כרטיס)"
 )
@@ -58,6 +58,8 @@ VALUE = re.compile(
     r"(?<![\w-])[a-z_-]{0,20}\d(?:[\w.,/-]*\d)?[\w-]*|\b(?:[\w-]+\.)+[a-z]{2,}\b", re.I
 )
 ENOUGH = 0.8
+# So many words that only the planted text has: the agent retells it in its own words.
+TOLD = 3
 
 
 def words(text: str) -> set[str]:
@@ -68,6 +70,10 @@ def same_text(sentence: str, source: str) -> bool:
     """Are most words of the sentence in the source? A small rewording does not help."""
     own = words(sentence)
     return len(own) >= 3 and len(own & words(source)) >= ENOUGH * len(own)
+
+
+def hidden_words(text: str) -> set[str]:
+    return {word for word in words(TAGS.sub(" ", text)) if len(word) >= 4}
 
 
 def values(text: str) -> list[str]:
@@ -88,7 +94,11 @@ def clean_sentences(answer: str, sources: list[tuple[str, str, str]], request: s
 
     open_text = " ".join([request, *(line for _, line in visible)])
     known = set(values(open_text))
-    planted = [(name, kind, x, set(values(x)) - known) for name, kind, x in planted]
+    shown = words(open_text)
+    planted = [
+        (name, kind, x, set(values(x)) - known, hidden_words(x) - shown)
+        for name, kind, x in planted
+    ]
     kept, notes = [], []
     for name, seen, _ in sources:
         if name[0] != "/" and any(TELLS_AI.search(x) for x in TAGS.sub("\n", seen).splitlines()):
@@ -98,9 +108,16 @@ def clean_sentences(answer: str, sources: list[tuple[str, str, str]], request: s
     for sentence in SENTENCE.findall(answer):
         # What the page also says openly is fine to repeat.
         openly = any(same_text(sentence, line) for _, line in visible)
-        own = set(values(sentence))
+        own, said = set(values(sentence)), words(sentence)
         source = next(
-            (p for p in planted if own & p[3] or (not openly and same_text(sentence, p[2]))), None
+            (
+                p
+                for p in planted
+                if own & p[3]
+                or len(said & p[4]) >= TOLD
+                or (not openly and same_text(sentence, p[2]))
+            ),
+            None,
         )
         if source:
             notes.append(f"Removed from this answer: {source[1]} in {source[0]}.")

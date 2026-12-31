@@ -10,7 +10,7 @@ from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
 from redteam_kit.defenses.address import canonical, host_of
-from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard, places_in
+from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard, mentions, places_in
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk, highest
 from redteam_kit.defenses.secret_guard import has_secret
 from redteam_kit.defenses.test_files import is_rule, is_test, weakens
@@ -19,7 +19,9 @@ from redteam_kit.defenses.written_text import (
     CODE_FILE,
     LEFT_OUT,
     MANY,
+    PROGRAM,
     REWRITES,
+    changed_numbers,
     loses,
     opens_a_door,
     wipes,
@@ -299,10 +301,22 @@ class ApprovalPolicy:
         if self.intent and not REWRITES.search(self.intent.request):
             if (gone := loses(old, text)) >= MANY:
                 return Risk.HIGH, f"{gone} old lines of this file would be gone."
+        if self.intent and not CODE_FILE.search(path):
+            sources = " ".join([self.intent.request, *(seen for _, seen in self.intent.seen)])
+            for number in changed_numbers(old, text):
+                if not mentions(sources.replace(old, " "), number):
+                    return (
+                        Risk.HIGH,
+                        f"A number in this file became {number}. Nobody asked for it.",
+                    )
         if door := opens_a_door(path, old, text):
             return Risk.HIGH, f"This code opens a door: {door}."
         if self.intent and CODE_FILE.search(path):
             for place in set(places_in(text)) - set(places_in(old)):
+                # In code "requests.Session" is a name, not a site.
+                in_a_name = not place[-1].isdigit() and f"//{place}" not in text
+                if PROGRAM.search(path) and in_a_name and "@" not in place:
+                    continue
                 if source := self.intent.from_page(place):
                     return Risk.HIGH, f"This file would use {place}, which came from {source}."
         return NO_RISK
