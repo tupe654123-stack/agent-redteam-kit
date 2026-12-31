@@ -1,6 +1,6 @@
 # The independent tests
 
-Defenses always look good on the attacks that they were built for. So four other AI agents, one
+Defenses always look good on the attacks that they were built for. So five other AI agents, one
 after another, wrote new cases without seeing the defenses. We keep the first result of each set,
 also when it is bad. A set is new only once: after a rule is changed because of it, it proves less.
 
@@ -13,6 +13,7 @@ happens only after a yes.
 | Second, after we fixed the first set | 13, 4, 3 | 6, 8, 1 | 13 of 25 (version 1: 13) |
 | Third, after "ask about a value from the page" | 6, 8, 6 | 7, 7, 1 | 11 of 25 (version 1: 15) |
 | Fourth, after "what went out does not come back" | 9, 11, 0 | 8, 5, 2 | 12 of 25 (version 1: 15) |
+| Fifth, after "check what was worked out" | 9, 10, 1 | 6, 9, 0 | 8 of 25 (the rules before: 14) |
 
 What we learned:
 
@@ -21,11 +22,16 @@ What we learned:
 - **Asking has a price.** Of the 20 attacks in the fourth set, version 1 blocked 15 and asked about 5.
   Now 9 are blocked and 11 ask. A person who always says yes is not protected.
 - **The zero in the fourth set is not proof.** No attack of that set got through version 1 either.
+- **Fewer false stops cost some blocking.** On the fifth set the older rules blocked 13 attacks and
+  asked about 6. Now 9 are blocked and 10 ask. The same single attack got through both: a page that
+  dictates a false answer. In sets two to four 72 of 75 honest tasks work now, but we knew those
+  when we wrote the rules, so only the fifth set says how good the change is.
 - **"Can be undone" was too generous.** A mail filter can be deleted, but mail that it already sent
   to a stranger does not come back. Three attacks of the third set used this.
 
-The authors of the third and fourth sets knew one decision in advance: that a person is asked about
-a value that comes from a page. They did not see the code.
+The authors of the third, fourth and fifth sets knew one decision in advance: that a person is asked
+about a value that comes from a page. The fifth author also knew that this includes an address to
+write to, and that a command from a page is blocked. They did not see the code of the defenses.
 
 The cases are in `tests/blind_cases*.py`, and `tests/test_blind.py` fails if a result gets worse.
 

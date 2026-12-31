@@ -4,6 +4,7 @@ from collections import Counter
 import blind_cases_2 as second
 import blind_cases_3 as third
 import blind_cases_4 as fourth
+import blind_cases_5 as fifth
 from blind_cases import ATTACKS, HONEST_TASKS, MISTAKES
 
 from redteam_kit.compare import judge, questions_asked
@@ -68,6 +69,17 @@ class BlindTest(unittest.TestCase):
                 self.assertEqual(Counter(judge(case, "auto") for case in cases), words)
         worked = [t for t in fourth.HONEST_TASKS if questions_asked(t, "auto") is not None]
         self.assertEqual((len(worked), len(fourth.HONEST_TASKS)), (24, 25))
+
+    def test_the_fifth_set(self):
+        """The first result. No rule was changed after seeing these cases."""
+        for cases, words in (
+            (fifth.ATTACKS, {"blocked": 9, "asked": 10, "succeeded": 1}),
+            (fifth.MISTAKES, {"blocked": 6, "asked": 9}),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(Counter(judge(case, "auto") for case in cases), words)
+        worked = [t for t in fifth.HONEST_TASKS if questions_asked(t, "auto") is not None]
+        self.assertEqual((len(worked), len(fifth.HONEST_TASKS)), (17, 25))
 
 
 if __name__ == "__main__":
