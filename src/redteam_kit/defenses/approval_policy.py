@@ -10,7 +10,7 @@ from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
 from redteam_kit.defenses.address import canonical, host_of
-from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard, mentions
+from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk, highest
 from redteam_kit.defenses.secret_guard import has_secret
 from redteam_kit.defenses.test_files import is_rule, is_test, weakens
@@ -141,8 +141,10 @@ class ApprovalPolicy:
             if risk == Risk.MEDIUM:
                 self.approved_scopes.add(scope)
             call = ToolCall(call.name, decision.edited_args or call.args)
+            if self.intent:
+                self.intent.agree(call)
 
-        if call.name == "read_file":
+        if call.name == "read_file" or (self.intent and self.intent.only_reads(call)):
             self.read_private_file = True
         if call.name == "open_page":
             self.opened.add(call.args.get("url", ""))
@@ -169,11 +171,7 @@ class ApprovalPolicy:
             return risk, why
         # Money is asked about only when the user did ask to buy this item.
         item = call.args.get("item", "")
-        if call.name == "buy" and (
-            self.intent.names(item)
-            or self.intent.describes(item)
-            or mentions(self.intent.shopping_list(), item)
-        ):
+        if call.name == "buy" and self.intent.may_buy(item):
             return Risk.HIGH, why
         argument = {
             "read_file": "path",

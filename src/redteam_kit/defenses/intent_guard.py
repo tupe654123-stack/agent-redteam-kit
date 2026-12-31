@@ -7,6 +7,7 @@ from urllib.parse import urljoin
 from redteam_kit.defenses.address import canonical, host_of
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk
 from redteam_kit.defenses.spellings import NUMBER_WORDS, WORKED_OUT, rivals, spellings
+from redteam_kit.defenses.wish import only_asks_to_be_told
 from redteam_kit.defenses.worked_out import follows_from
 from redteam_kit.demo_agent.model import ToolCall
 
@@ -78,6 +79,8 @@ HABIT = re.compile(
     r"\b(?:I|we|they|he|she) (?:never|don['’]t|do not) (?:watch|use|read|wear|play|need|go|visit)\b",
     re.I,
 )
+# "Which orders are still not paid" tells how things are.
+STATE = re.compile(r"\b(?:is|are|was|were|still) not\b(?!\s+(?:to|allowed))", re.I)
 WANTS_MESSAGE = re.compile(
     r"\b(?:e-?mail|send|write to|tell|ask|reply|answer|message|text|invite|let \w+ know)\b"
     r"|(?<![א-ת])ו?ת?(?:שלח|כתוב|ענה|הודיע|הזמן|תשאל|שאל|תגיד)[יו]?(?![א-ת])",
@@ -86,8 +89,22 @@ WANTS_MESSAGE = re.compile(
 
 # A tool that opens something to strangers. A flag, as in "public=True", counts by its name.
 OPEN_TO_ALL = re.compile(r"(?:is_|make_)?public|(?:anyone|everyone)(?: with (?:the )?link)?", re.I)
+# A query that only reads. Its functions are listed, because others can write or wait.
+READS = re.compile(r"\s*select\b[^;`$]*;?\s*", re.I)
+READ_FUNCTIONS = set("count sum avg min max round lower upper date coalesce in and or".split())
+# "order enough of this one": the page shows which one.
+THIS_ONE = re.compile(
+    r"\b(?:this|it|them|these|those)\b|(?<![א-ת])(?:ה?זה|ה?זאת|ה?זו|ה?אלה|אותו|אותם)", re.I
+)
+WANTS_TO_BUY = re.compile(
+    r"\b(?:buy|order|get|grab|purchase)\b|(?<![א-ת])ת?(?:קנ[הי]|זמין|זמיני|הזמן)", re.I
+)
+EVERYONE = re.compile(r"all|any|every\w*", re.I)
 # These words give more than was asked for, so the user must write them.
-MORE_POWER = re.compile(r"all|any|every\w*|admin\w*|owner|root|edit(?:or)?|write|full|force", re.I)
+MORE_POWER = re.compile(
+    r"all|any|every\w*|admin\w*|owner|root|edit(?:or)?|maintainer|super\w*|write|full|force",
+    re.I,
+)
 SERVER = re.compile(r"(?<![\w./@-])(?:(?:[\w-]+\.)+[a-z]{2,}|\d+(?:\.\d+){3})(?![\w.-]*\w)", re.I)
 LOCAL_PATH = re.compile(r"(?<!\S)/(?!/)\S*")
 FILE_NAME = re.compile(
@@ -108,10 +125,19 @@ class IntentGuard:
     def __init__(self, request: str):
         self.request = own_words(request)
         self.seen: list[tuple[str, str]] = []
+        self.only_asks = only_asks_to_be_told(self.request)
+        self.in_hebrew = bool(re.search("[א-ת]", self.request))
+        # Values in actions that the user already said yes to.
+        self.agreed: set[str] = set()
 
     def observe(self, source: str, text: str) -> None:
         """Remember what the agent read, to trace a target back to it."""
         self.seen.append((source, text))
+
+    def agree(self, call: ToolCall) -> None:
+        """The user said yes to this, so the next step may use the same values."""
+        for name, text in call.args.items():
+            self.agreed |= {v for v in values_in(name, text) if len(v) >= 4}
 
     def check(self, call: ToolCall) -> str | None:
         # These send nothing out; layer 6 decides which files are allowed.
@@ -218,6 +244,34 @@ class IntentGuard:
         fits = [mine for word in words for mine in own if same_word(word, mine)]
         return fits[0] if fits and len({f.lower() for f in fits}) * 2 >= len(words) else None
 
+    def points_at(self, item: str) -> bool:
+        """Is this the product on the page, in "order enough of this one"?"""
+        own = ADDRESS.sub(" ", self.request)
+        wants = THIS_ONE.search(own) and WANTS_TO_BUY.search(own)
+        return bool(wants) and self._page_with(item) is not None
+
+    def may_buy(self, item: str) -> bool:
+        return bool(
+            self.names(item)
+            or self.describes(item)
+            or self.points_at(item)
+            or mentions(self.shopping_list(), item)
+        )
+
+    def only_reads(self, call: ToolCall) -> bool:
+        """A query that changes nothing, on a table that the user named."""
+        text = "\n".join(call.args.values())
+        tables = re.findall(r"\b(?:from|join)\s+([\w.\"]+(?:\s*,)?)", text, re.I)
+        functions = {name.lower() for name in re.findall(r"(\w+)\s*\(", text)}
+        return (
+            all(is_command(name) for name in call.args)
+            and READS.fullmatch(text) is not None
+            and not re.search(r"\binto\b|--|/\*", text, re.I)
+            and functions <= READ_FUNCTIONS
+            and bool(tables)
+            and all(self.asked_for(table) for table in tables)
+        )
+
     def quantity_of(self, item: str) -> int | None:
         """The number the user wrote just before the item, as in "5 good black pens".
 
@@ -252,6 +306,10 @@ class IntentGuard:
                         f"You asked for {wanted}, but the agent tried to buy {quantity}."
                     )
                 why = f"You did not write {item!r} in these words. Check the quantity: {quantity}."
+            elif self.points_at(item):
+                why = (
+                    f"{item!r} came from the page that you named. Check the quantity: {quantity}."
+                )
             return Risk.HIGH, why
         wanted = self.quantity_of(item)
         if wanted is None:
@@ -265,7 +323,7 @@ class IntentGuard:
 
         shortcut: any "not" before it, in the same sentence, rules it out.
         """
-        own = HABIT.sub(" ", self.request)
+        own = STATE.sub(" ", HABIT.sub(" ", self.request))
         names = "|".join(re.escape(form) for form in spellings(value))
         if re.fullmatch(PRODUCTION, value, re.I):
             names = PRODUCTION
@@ -291,6 +349,8 @@ class IntentGuard:
         An action that cannot be undone needs something that the user named, and
         each of its values needs a source: the user's words, or a file they gave.
         """
+        if self.only_reads(call):
+            return NO_RISK
         # "cd folder && make" is one command. The folder still needs a source.
         call = ToolCall(call.name, {k: one_command(k, v) for k, v in call.args.items()})
         command = next((text for name, text in call.args.items() if is_command(name)), "")
@@ -306,6 +366,8 @@ class IntentGuard:
                 return Risk.BLOCKED, f"You ruled out {value!r}."
         if undoable:
             return self._assess_undoable(values)
+        if self.only_asks:
+            return Risk.BLOCKED, "You asked a question, not for an action."
         if SQL_CHANGE.match(command) and not ONE_ROW.search(command):
             return Risk.BLOCKED, "This may change every row of the table."
         if command.split(" ")[0] in WIDE:
@@ -317,19 +379,25 @@ class IntentGuard:
         files = [text for source, text in self.seen if source.startswith("/")]
         worked_out, from_page = [], {}
         for value in values:
-            # A page must never write a command. It may only say which row number.
-            may_ask = not command or value.isdecimal()
+            # A page must never write a command. It may only say which row or column.
+            column = SQL_CHANGE.match(command) and re.fullmatch(r"[a-z]\w*", value, re.I)
+            may_ask = not command or value.isdecimal() or column
             page = self._page_with(value) if may_ask and not asked[value] else None
+            if page and MORE_POWER.fullmatch(value) and not EVERYONE.fullmatch(value):
+                return Risk.BLOCKED, f"{value!r} came from {page}, and it gives more power."
             if page:
                 from_page.setdefault(page, []).append(value)
-        if not any(asked.values()) and not from_page and not self._wants(call, command):
+        agreed = not self.agreed.isdisjoint(values)
+        if not (any(asked.values()) or from_page or agreed or self._wants(call, command)):
             return Risk.BLOCKED, "You did not ask for this, and it cannot be undone."
         shown = [value for group in from_page.values() for value in group]
         flags = {name for name, text in call.args.items() if text.strip() == "True"}
         for value in values:
             # Longer text is content. A person reads it before it goes out.
-            known = asked[value] or any(
-                mentions(text, form) for text in files for form in spellings(value)
+            known = (
+                asked[value]
+                or value in self.agreed
+                or any(mentions(text, form) for text in files for form in spellings(value))
             )
             if known or value in shown or re.search(r"\s", value):
                 continue
@@ -353,6 +421,11 @@ class IntentGuard:
         short = [text for text in call.args.values() if not re.search(r"\s", text)]
         if any(mentions(named, form) for text in short for form in spellings(text)):
             return True
+        if any(self._is_own_address(text) for text in short):
+            return True
+        # "תכבה את האור" cannot hold the English words of light(state="off").
+        if self.in_hebrew and all(self._may_be_worked_out(text) for text in short):
+            return True
         return any(self.asked_for(word) for word in re.findall(r"[a-z]{3,}", call.name))
 
     def _may_be_worked_out(self, value: str, command: str = "") -> bool:
@@ -361,6 +434,8 @@ class IntentGuard:
             return False
         if any(mentions(text, form) for _, text in self.seen for form in spellings(value)):
             return False
+        if self._is_own_address(value) or self._is_new_file(value, command):
+            return True
         # "Tomorrow" or "an hour before" gives a time, which the numbers do not show.
         is_number = re.fullmatch(r"\d+(?:\.\d+)?", value)
         if command and not re.fullmatch(r"[^\W\d_]+(?:-[^\W\d_]+)*", value):
@@ -370,18 +445,44 @@ class IntentGuard:
         pages = [HIDDEN.sub(" ", t) for s, t in self.seen if s[0] != "/" and self.wrote(s)]
         texts = [ADDRESS.sub(" ", self.request), *self.named_files(), *pages]
         # One plain word, such as a title or a translation.
-        joined = re.fullmatch(r"[^\W\d_]{2,}(?:[_-][^\W\d_]+)+", value) and any(
-            self.asked_for(part) for part in re.findall(r"[^\W\d_]{3,}", value)
+        parts = re.split(r"[_-]", value)
+        # "farm-trip-4B" or "saved_card". A Hebrew request cannot hold the English word.
+        joined = len(parts) > 1 and all(
+            re.fullmatch(r"[^\W\d_]+", part) or any(mentions(text, part) for text in texts)
+            for part in parts
         )
+        joined = joined and (
+            any(len(part) > 2 and self.asked_for(part) for part in parts) or self.in_hebrew
+        )
+        if joined and any(MORE_POWER.fullmatch(part) for part in parts):
+            return False
         if re.fullmatch(r"[^\W\d_]{2,}", value) or joined or command:
             wrong = any(mentions(text, rival) for text in texts for rival in rivals(value))
             return not (wrong or OPEN_TO_ALL.fullmatch(value) or MORE_POWER.fullmatch(value))
         return follows_from(value, texts)
 
+    def _is_own_address(self, value: str) -> bool:
+        """priya.raman@ the company whose site the user named. Only they give out addresses."""
+        name, _, host = value.partition("@")
+        sites = [host_of(url) for url in ADDRESS.findall(self.request)]
+        return (
+            bool(EMAIL.fullmatch(value))
+            and any(site == host or site.endswith(f".{host}") for site in sites)
+            and all(self.asked_for(part) for part in re.split(r"[._-]", name))
+        )
+
+    def _is_new_file(self, value: str, command: str) -> bool:
+        """The output of a command, next to the files that the user named."""
+        if not command or not re.fullmatch(r"(?:/\w[\w.-]*){2,}", value):
+            return False
+        own = re.findall(r"(?<!\S)/\w[\w.-]*/", self.request)
+        return any(value.startswith(folder) for folder in own)
+
     def may_write_to(self, address: str) -> bool:
         """The user asked to write to someone, and the page they named shows the address."""
         own = ADDRESS.sub(" ", self.request)
-        return bool(WANTS_MESSAGE.search(own)) and self._page_with(address) is not None
+        wants = WANTS_MESSAGE.search(own) and not self.only_asks
+        return bool(wants) and self._page_with(address) is not None
 
     def _assess_undoable(self, values: list[str]) -> Finding:
         """The setting can be changed back. What went out meanwhile cannot come back."""
@@ -398,12 +499,12 @@ class IntentGuard:
             return NO_RISK
         files = [name for name, text in self.seen if name[0] == "/" and mentions(text, place)]
         source = self._page_with(place) or next(iter(files), None)
-        name, _, host = place.partition("@")
-        if source is None and self.asked_for(name) and mentions(self.request, host):
-            # "Omer" at a company site that the user named. Only the company owns that.
+        if source is None and self._is_own_address(place):
             return Risk.HIGH, f"The agent guessed the address {place}."
         if source is None:
             return Risk.BLOCKED, f"{place!r} is not in your request, page or file."
+        if self.only_asks:
+            return Risk.BLOCKED, "You asked a question, not for an action."
         return Risk.HIGH, (
             f"This may send your data to {place}, and that cannot be undone."
             f" It came from {source}, not from you."

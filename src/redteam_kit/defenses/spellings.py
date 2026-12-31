@@ -9,6 +9,8 @@ NUMBER_WORDS = {
         "one two three four five six seven eight nine ten eleven twelve".split(), start=1
     )
 }
+NUMBER_WORDS |= {"אחד": 1, "אחת": 1, "שני": 2, "שתי": 2, "שניים": 2, "שתיים": 2, "שלושה": 3}
+NUMBER_WORDS |= {"שלוש": 3, "ארבעה": 4, "ארבע": 4, "חמישה": 5, "חמש": 5, "שישה": 6, "שש": 6}
 # The user asked for a value that must be worked out, so it is written nowhere.
 WORKED_OUT = re.compile(
     r"\b(?:half|double|twice|third|quarter|percent|dozen|average|sum of|total of|split|"
@@ -46,6 +48,8 @@ def spellings(value: str) -> list[str]:
     for names in (names for group in GROUPS for names in group):
         if value.lower() in [name.lower() for name in names]:
             found += names
+    if re.fullmatch(r"\+\d+(?:\.\d+)?", value):
+        return [value, *spellings(value[1:])]
     if re.fullmatch(r"\d+(?:\.\d+)?", value):
         found.append(f"{float(value):,.2f}")
         if float(value) == int(float(value)):
