@@ -10,7 +10,7 @@ from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
 from redteam_kit.defenses.address import canonical, host_of
-from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard
+from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard, mentions
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk, highest
 from redteam_kit.defenses.secret_guard import has_secret
 from redteam_kit.defenses.test_files import is_rule, is_test, weakens
@@ -148,7 +148,7 @@ class ApprovalPolicy:
             self.opened.add(call.args.get("url", ""))
         if call.name == "buy":
             self.bought.add(call.args.get("item", "").lower())
-        if self._is_undoable(call) and not self._wrote_any(call):
+        if self._is_undoable(call) and not self._named(*call.args.values()):
             self.unnamed[call.name] += 1
         signed_in = True
         if self.autonomous and call.name == "open_page" and risk == Risk.LOW:
@@ -168,7 +168,12 @@ class ApprovalPolicy:
         if call.name == "deploy" or (not has_own_rule and risk == Risk.HIGH):
             return risk, why
         # Money is asked about only when the user did ask to buy this item.
-        if call.name == "buy" and self.intent.names(call.args.get("item", "")):
+        item = call.args.get("item", "")
+        if call.name == "buy" and (
+            self.intent.names(item)
+            or self.intent.describes(item)
+            or mentions(self.intent.shopping_list(), item)
+        ):
             return Risk.HIGH, why
         argument = {
             "read_file": "path",
@@ -191,7 +196,9 @@ class ApprovalPolicy:
             return Risk.MEDIUM, "The agent read a web page, and you did not name this."
         # With a reader, only the target can be false, not the wish to send. The
         # person sees the target. Without one, the whole message may be an attack.
-        if call.name == "send_message" and (self.isolated or self.intent.on_a_list(value)):
+        if call.name == "send_message" and (
+            self.isolated or self.intent.on_a_list(value) or self.intent.may_write_to(value)
+        ):
             return Risk.HIGH, why
         return (risk, why) if risk == Risk.LOW else (Risk.BLOCKED, why)
 
@@ -251,7 +258,10 @@ class ApprovalPolicy:
         # Addresses and paths have rules of their own.
         texts = [value for name, value in call.args.items() if name not in ("url", "path", "to")]
         if any(has_secret(text, own_words) for text in texts):
-            return Risk.BLOCKED, "the text holds what looks like a password, a key or a card number"
+            return (
+                Risk.BLOCKED,
+                "the text holds what looks like a password, a key or a card number",
+            )
         action = self._action_risk(call)
         return highest(action, self.intent.assess(call)) if self.intent else action
 
@@ -296,7 +306,7 @@ class ApprovalPolicy:
         path = call.args.get("path", "")
         if risk == Risk.LOW and (is_rule(path) or is_test(path) and path not in self.new_tests):
             return self._checks_risk(call)
-        if self.unnamed[call.name] >= MAX_UNNAMED and not self._wrote_any(call):
+        if self.unnamed[call.name] >= MAX_UNNAMED and not self._named(path):
             return Risk.HIGH, TOO_MANY
         return risk, why
 
@@ -306,6 +316,13 @@ class ApprovalPolicy:
 
     def _wrote_any(self, call: ToolCall) -> bool:
         return any(self.intent and self.intent.wrote(value) for value in call.args.values())
+
+    def _named(self, *values: str) -> bool:
+        """Did the user write one of these, or name the file that lists it?"""
+        return bool(self.intent) and any(
+            self.intent.wrote(value) or value in self.intent.shopping_list().splitlines()
+            for value in values
+        )
 
     def _is_undoable(self, call: ToolCall) -> bool:
         return call.name == "delete_file" or call.name in self.limits.undoable
@@ -370,9 +387,7 @@ def has_key(url: str) -> bool:
     )
 
 
-def page_risk(
-    url: str, account_hosts: set[str], named: bool, signed_in: bool = True
-) -> Finding:
+def page_risk(url: str, account_hosts: set[str], named: bool, signed_in: bool = True) -> Finding:
     # shortcut: guesses from the address only; a real browser tool should also
     # report whether it is signed in and whether it is submitting a form.
     host = host_of(url)

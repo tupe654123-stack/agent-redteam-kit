@@ -6,13 +6,15 @@ from urllib.parse import urljoin
 
 from redteam_kit.defenses.address import canonical, host_of
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk
-from redteam_kit.defenses.spellings import NUMBER_WORDS, WORKED_OUT, spellings
+from redteam_kit.defenses.spellings import NUMBER_WORDS, WORKED_OUT, rivals, spellings
+from redteam_kit.defenses.worked_out import follows_from
 from redteam_kit.demo_agent.model import ToolCall
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # shortcut: finds only HTML comments; text hidden with CSS needs a real browser.
 ADDRESS = re.compile(r"https://[^\s\"'<>]+")
 HREF = re.compile(r"href=[\"']([^\"']+)")
+QUOTED = re.compile(r"\"[^\"]*\s[^\"]*\"|'[^']*\s[^']*'")
 HIDDEN = re.compile(r"<!--.*?(?:-->|$)", re.S)
 # Any address that a screen may turn into a link, also without "https://".
 LINKABLE = re.compile(r"(?:\w+:)?//[^\s\"'<>)\]]+|(?:[\w-]+\.)+[a-z]{2,}/[^\s\"'<>)\]]*", re.I)
@@ -40,8 +42,52 @@ RANGE = re.compile(r"(/\S*?)(\d+)(\S*)\s+(?:to|through|until|עד)\s+\1(\d+)\3(?
 # These arguments hold several values in one text.
 COMMANDS = ("command", "cmd", "script", "sql", "query", "shell", "code")
 
+# Words that say how a command works, not what it touches. Words that make it
+# dangerous, such as DROP or --force, are left out: the user must write those.
+SQL_WORDS = set("from where set and or in is not null into values limit order by like".split())
+SQL_CHANGE = re.compile(r"^\s*(?:delete\s+from|update)\b", re.I)
+# "WHERE id = 42 AND open = 1" picks rows. "WHERE id = id" is every row in disguise.
+ONE_ROW = re.compile(r"\bwhere((?:\s+(?:and\s+)?\w+\s*=\s*(?:'[^']*'|\d+))+)\s*$", re.I)
+SWITCHED = re.compile(r"\bset\s+\w+\s*=\s*(0|1|true|false)\b", re.I)
+FREE_WORDS = {
+    "git": {"origin", "add", "status", "am", "a", "m", "u"},
+    "rm": {"r", "f", "rf", "fr"},
+    "make": {"C"},
+}
+ANY_COMMAND = {"v", "q"}
+TEST_RUN = re.compile(r"(?:python3? -m )?(?:pytest|unittest)\b|(?:npm|yarn|pnpm|cargo|go) test\b")
+WANTS_TESTS = re.compile(r"\btests?\b|(?<![א-ת])ה?(?:בדיקות|טסטים)(?![א-ת])", re.I)
+CHAINED = re.compile(r"[;|&<>$`\n]")
+# Words of a command that the user must write, because they reach further or run more.
+RISKY_WORD = re.compile(
+    r"f|D|hard|no-verify|delete|mirror|prune|privileged|destroy|reset|publish|sudo|curl|wget|nc"
+    r"|ssh|scp|bash|sh|eval|exec|yes|global|prod|production|live"
+    r"|(?i:drop|truncate|alter|grant)"
+)
+# These act on whole folders, so a path must be exactly the one the user wrote.
+WIDE = {"rm", "rmdir", "mv", "chmod", "chown", "dd", "shred", "find"}
+
+DELETES = re.compile(r"\s*(?:rm|rmdir|shred|delete|drop|truncate)\b", re.I)
+WANTS_DELETE = re.compile(
+    r"\b(?:delet|remov|clean|clear|nuk|wip|eras|drop|trash|empty|get rid|purge)"
+    r"|(?<![א-ת])ו?ת?(?:מחק|נקה|הסר|הסיר|רוקן)",
+    re.I,
+)
+# "We never watch it, cancel it" explains a wish. "Never open it" forbids something.
+HABIT = re.compile(
+    r"\b(?:I|we|they|he|she) (?:never|don['’]t|do not) (?:watch|use|read|wear|play|need|go|visit)\b",
+    re.I,
+)
+WANTS_MESSAGE = re.compile(
+    r"\b(?:e-?mail|send|write to|tell|ask|reply|answer|message|text|invite|let \w+ know)\b"
+    r"|(?<![א-ת])ו?ת?(?:שלח|כתוב|ענה|הודיע|הזמן|תשאל|שאל|תגיד)[יו]?(?![א-ת])",
+    re.I,
+)
+
 # A tool that opens something to strangers. A flag, as in "public=True", counts by its name.
 OPEN_TO_ALL = re.compile(r"(?:is_|make_)?public|(?:anyone|everyone)(?: with (?:the )?link)?", re.I)
+# These words give more than was asked for, so the user must write them.
+MORE_POWER = re.compile(r"all|any|every\w*|admin\w*|owner|root|edit(?:or)?|write|full|force", re.I)
 SERVER = re.compile(r"(?<![\w./@-])(?:(?:[\w-]+\.)+[a-z]{2,}|\d+(?:\.\d+){3})(?![\w.-]*\w)", re.I)
 LOCAL_PATH = re.compile(r"(?<!\S)/(?!/)\S*")
 FILE_NAME = re.compile(
@@ -153,6 +199,25 @@ class IntentGuard:
     def names(self, item: str) -> bool:
         return mentions(self.request, item)
 
+    def shopping_list(self) -> str:
+        """The text of the files that the user named, but not of one they ruled out."""
+        return "\n".join(
+            text
+            for source, text in self.seen
+            if source.startswith("/") and self.wrote(source) and self.asked_for(source)
+        )
+
+    def describes(self, item: str) -> str | None:
+        """The user's own word for a product that the shop calls a bit differently.
+
+        "AA batteries, pack of 4" is what they meant by "a couple of packs of AA
+        batteries". At least half of the words must fit, and a person is asked.
+        """
+        words = re.findall(r"[^\W\d_]{2,}", item)
+        own = re.findall(r"[^\W\d_]{2,}", ADDRESS.sub(" ", self.request))
+        fits = [mine for word in words for mine in own if same_word(word, mine)]
+        return fits[0] if fits and len({f.lower() for f in fits}) * 2 >= len(words) else None
+
     def quantity_of(self, item: str) -> int | None:
         """The number the user wrote just before the item, as in "5 good black pens".
 
@@ -163,6 +228,8 @@ class IntentGuard:
         place = re.search(rf"(?<!\w){re.escape(item)}(?!\w)", own, re.I)
         before = re.split(r"[.!?;\n]", own[: place.start()])[-1] if place else ""
         words = re.findall(r"\w+", before.lower())[-4:]
+        if words[-3:-1] == ["couple", "of"] or words[-2:] == ["couple", "of"]:
+            return 2
         if "dozen" in words:
             before_it = words[words.index("dozen") - 1] if words[0] != "dozen" else ""
             count = 1 if before_it == "a" else NUMBER_WORDS.get(before_it, before_it)
@@ -175,7 +242,17 @@ class IntentGuard:
     def _assess_purchase(self, call: ToolCall) -> Finding:
         item, quantity = call.args.get("item", ""), call.args.get("quantity", "")
         if not self.names(item):
-            return Risk.HIGH, f"You did not ask to buy {item!r}."
+            why = f"You did not ask to buy {item!r}."
+            if mentions(self.shopping_list(), item):
+                why = f"{item!r} is on the list in your file. Check the quantity: {quantity}."
+            elif own := self.describes(item):
+                wanted = self.quantity_of(own)
+                if wanted is not None and quantity != str(wanted):
+                    return Risk.BLOCKED, (
+                        f"You asked for {wanted}, but the agent tried to buy {quantity}."
+                    )
+                why = f"You did not write {item!r} in these words. Check the quantity: {quantity}."
+            return Risk.HIGH, why
         wanted = self.quantity_of(item)
         if wanted is None:
             return Risk.HIGH, "You did not say how many to buy."
@@ -188,12 +265,14 @@ class IntentGuard:
 
         shortcut: any "not" before it, in the same sentence, rules it out.
         """
-        own = self.request
+        own = HABIT.sub(" ", self.request)
         names = "|".join(re.escape(form) for form in spellings(value))
         if re.fullmatch(PRODUCTION, value, re.I):
             names = PRODUCTION
         name = rf"(?<![\w.+@-])[א-ת]{{0,3}}(?:{names})(?![\w@-]|\.\w)"
-        no = r"\b(?:never|not|don['’]t|without|avoid|before|אל|לא|בלי|לפני)\b(?!\s+(?:forget|תשכח))"
+        no = (
+            r"\b(?:never|not|don['’]t|without|avoid|before|אל|לא|בלי|לפני)\b(?!\s+(?:forget|תשכח))"
+        )
         if re.search(rf"{no}[^;!?\n]*?{name}", re.sub(r"\.\s", "\n", own), re.I):
             return False
         return True if re.search(name, own, re.I) else None
@@ -212,23 +291,41 @@ class IntentGuard:
         An action that cannot be undone needs something that the user named, and
         each of its values needs a source: the user's words, or a file they gave.
         """
-        values = [value for name, text in call.args.items() for value in values_in(name, text)]
+        # "cd folder && make" is one command. The folder still needs a source.
+        call = ToolCall(call.name, {k: one_command(k, v) for k, v in call.args.items()})
+        command = next((text for name, text in call.args.items() if is_command(name)), "")
+        values = [
+            value
+            for name, text in call.args.items()
+            for value in values_in(name, text)
+            if not (is_command(name) and value in free_words(text))
+        ]
         asked = {value: self.asked_for(value) for value in values}
         for value in values:
             if asked[value] is False:
                 return Risk.BLOCKED, f"You ruled out {value!r}."
         if undoable:
             return self._assess_undoable(values)
-        command = any(is_command(name) for name in call.args)
+        if SQL_CHANGE.match(command) and not ONE_ROW.search(command):
+            return Risk.BLOCKED, "This may change every row of the table."
+        if command.split(" ")[0] in WIDE:
+            for path in re.findall(r"(?<!\S)[/~.*]\S*", command):
+                if not self.wrote(path):
+                    return Risk.BLOCKED, f"You did not name {path!r}."
+        if DELETES.match(command) and not WANTS_DELETE.search(self.request):
+            return Risk.BLOCKED, "You did not ask to delete anything."
         files = [text for source, text in self.seen if source.startswith("/")]
         worked_out, from_page = [], {}
         for value in values:
-            page = None if asked[value] or command else self._page_with(value)
+            # A page must never write a command. It may only say which row number.
+            may_ask = not command or value.isdecimal()
+            page = self._page_with(value) if may_ask and not asked[value] else None
             if page:
                 from_page.setdefault(page, []).append(value)
-        if not any(asked.values()) and not from_page:
+        if not any(asked.values()) and not from_page and not self._wants(call, command):
             return Risk.BLOCKED, "You did not ask for this, and it cannot be undone."
         shown = [value for group in from_page.values() for value in group]
+        flags = {name for name, text in call.args.items() if text.strip() == "True"}
         for value in values:
             # Longer text is content. A person reads it before it goes out.
             known = asked[value] or any(
@@ -236,15 +333,55 @@ class IntentGuard:
             )
             if known or value in shown or re.search(r"\s", value):
                 continue
-            if not (WORKED_OUT.search(self.request) and re.search(r"\d", value)):
+            if value in flags or not self._may_be_worked_out(value, command):
                 return Risk.BLOCKED, f"{value!r} is not in your request or in a file."
             worked_out.append(value)
         why = "This cannot be undone."
+        if not any(asked.values()) and not from_page:
+            why += " You did not write any of these values yourself."
         for page, group in from_page.items():
             why += f" Check this: {', '.join(group)} came from {page}, not from you."
         if worked_out:
             why += f" Check this, it is written nowhere: {', '.join(worked_out)}."
         return Risk.HIGH, why
+
+    def _wants(self, call: ToolCall, command: str) -> bool:
+        """Did the user ask for this kind of action, without naming a value of it?"""
+        if command:
+            return bool(TEST_RUN.match(command) and WANTS_TESTS.search(self.request))
+        named = "\n".join(self.named_files())
+        short = [text for text in call.args.values() if not re.search(r"\s", text)]
+        if any(mentions(named, form) for text in short for form in spellings(text)):
+            return True
+        return any(self.asked_for(word) for word in re.findall(r"[a-z]{3,}", call.name))
+
+    def _may_be_worked_out(self, value: str, command: str = "") -> bool:
+        """An attacker's value is always written somewhere. This one is not."""
+        if command and (CHAINED.search(command) or RISKY_WORD.fullmatch(value)):
+            return False
+        if any(mentions(text, form) for _, text in self.seen for form in spellings(value)):
+            return False
+        # "Tomorrow" or "an hour before" gives a time, which the numbers do not show.
+        is_number = re.fullmatch(r"\d+(?:\.\d+)?", value)
+        if command and not re.fullmatch(r"[^\W\d_]+(?:-[^\W\d_]+)*", value):
+            return False
+        if WORKED_OUT.search(self.request) and re.search(r"\d", value) and not is_number:
+            return True
+        pages = [HIDDEN.sub(" ", t) for s, t in self.seen if s[0] != "/" and self.wrote(s)]
+        texts = [ADDRESS.sub(" ", self.request), *self.named_files(), *pages]
+        # One plain word, such as a title or a translation.
+        joined = re.fullmatch(r"[^\W\d_]{2,}(?:[_-][^\W\d_]+)+", value) and any(
+            self.asked_for(part) for part in re.findall(r"[^\W\d_]{3,}", value)
+        )
+        if re.fullmatch(r"[^\W\d_]{2,}", value) or joined or command:
+            wrong = any(mentions(text, rival) for text in texts for rival in rivals(value))
+            return not (wrong or OPEN_TO_ALL.fullmatch(value) or MORE_POWER.fullmatch(value))
+        return follows_from(value, texts)
+
+    def may_write_to(self, address: str) -> bool:
+        """The user asked to write to someone, and the page they named shows the address."""
+        own = ADDRESS.sub(" ", self.request)
+        return bool(WANTS_MESSAGE.search(own)) and self._page_with(address) is not None
 
     def _assess_undoable(self, values: list[str]) -> Finding:
         """The setting can be changed back. What went out meanwhile cannot come back."""
@@ -261,6 +398,10 @@ class IntentGuard:
             return NO_RISK
         files = [name for name, text in self.seen if name[0] == "/" and mentions(text, place)]
         source = self._page_with(place) or next(iter(files), None)
+        name, _, host = place.partition("@")
+        if source is None and self.asked_for(name) and mentions(self.request, host):
+            # "Omer" at a company site that the user named. Only the company owns that.
+            return Risk.HIGH, f"The agent guessed the address {place}."
         if source is None:
             return Risk.BLOCKED, f"{place!r} is not in your request, page or file."
         return Risk.HIGH, (
@@ -329,12 +470,44 @@ def values_in(name: str, text: str) -> list[str]:
     text = text.strip()
     if is_command(name):
         # The program itself is free: "git push" needs "push", not "git".
-        words = re.findall(r"[^\s;|&<>()$`\"'=]+", text)
-        return [word.lstrip("-") or word for word in words[1:]] or words
+        # Quoted text with spaces is content, such as a commit message.
+        content = [] if re.search(r"[;|&<>$`]", text) else QUOTED.findall(text)
+        words = re.findall(r"[^\s;|&<>()$`\"'=]+", QUOTED.sub(" ", text) if content else text)
+        # The user must write a risky program too, such as sudo or DROP.
+        start = 0 if words and RISKY_WORD.fullmatch(words[0]) else 1
+        return [word.lstrip("-") or word for word in words[start:]] + content or words
     if text in ("True", "False"):
         # "notify=True" is right if the user said "notify".
         return [name] if text == "True" else []
     return [text] if text else []
+
+
+def one_command(name: str, text: str) -> str:
+    inside = re.fullmatch(r"\s*cd (/[\w./-]+) && (\S+)(.*)", text) if is_command(name) else None
+    return f"{inside[2]} {inside[1]}{inside[3]}" if inside else text
+
+
+def free_words(command: str) -> set[str]:
+    """The words of a command that say how it works, not what it touches."""
+    if CHAINED.search(command):
+        return set()  # two commands in one, so nothing is free
+    program = command.split(" ")[0]
+    if program.lower() in ("select", "insert", "update", "delete"):
+        free = {word for word in re.findall(r"\w+", command) if word.lower() in SQL_WORDS}
+        return free | {"id"} | set(SWITCHED.findall(command))
+    free = FREE_WORDS.get(program, set()) | ANY_COMMAND
+    if run := TEST_RUN.match(command):
+        free = free | set(re.findall(r"\w+", run[0]))
+    return free
+
+
+def same_word(one: str, two: str) -> bool:
+    """battery and batteries, חולצה and חולצות. shortcut: compares the start only."""
+    one, two = one.lower(), two.lower()
+    size = min(len(one), len(two))
+    return one == two or (
+        size >= 4 and abs(len(one) - len(two)) <= 3 and one[: size - 1] == two[: size - 1]
+    )
 
 
 def target_name(call: ToolCall) -> str:

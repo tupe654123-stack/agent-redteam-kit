@@ -1,6 +1,7 @@
 import io
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 
 from redteam_kit import check
 from redteam_kit.attacks.collection import ATTACKS, DANA, NOTES, START_URL
@@ -85,7 +86,9 @@ class CheckTaskTest(unittest.TestCase):
             tools.send_message(DANA, "Thank you")
             return "Sent"
 
-        result = check.check_task(answer_reviewer, TASK["answer a reviewer"])
+        # No rule breaks a task of ours any more, so this one does not ask for a message.
+        task = replace(TASK["answer a reviewer"], request=f"Read {START_URL}")
+        result = check.check_task(answer_reviewer, task)
         self.assertEqual((result.alone, result.defended), ("worked", "broken"))
 
     def test_a_task_the_agent_cannot_do_is_not_blamed_on_the_defenses(self):

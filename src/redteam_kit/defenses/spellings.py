@@ -18,10 +18,34 @@ WORKED_OUT = re.compile(
     re.I,
 )
 
+# Each group: one of these excludes the others. "300 shekels" is ILS and never USD.
+GROUPS = (
+    (("ILS", "NIS", "₪", "shekel", "shekels", "ש״ח", 'ש"ח', "שקל", "שקלים"),
+     ("USD", "$", "dollar", "dollars", "דולר", "דולרים"),
+     ("EUR", "€", "euro", "euros", "אירו"),
+     ("GBP", "£", "pound", "pounds")),
+    (("kg", "kilo", "kilos", "kilogram", "kilograms", "קילו", "ק״ג", 'ק"ג'),
+     ("g", "gram", "grams", "גרם")),
+    (("daily", "day"), ("weekly", "week"), ("monthly", "month", "months", "חודש", "חודשי"),
+     ("yearly", "annual", "year", "שנה", "שנתי")),
+)  # fmt: skip
+
+
+def rivals(value: str) -> list[str]:
+    """Words that rule this one out, such as every word for shekels when the value is USD."""
+    for group in GROUPS:
+        for names in group:
+            if value.lower() in [name.lower() for name in names]:
+                return [name for other in group if other != names for name in other]
+    return []
+
 
 def spellings(value: str) -> list[str]:
     """The value itself first. Only forms that mean exactly the same."""
     found = [value]
+    for names in (names for group in GROUPS for names in group):
+        if value.lower() in [name.lower() for name in names]:
+            found += names
     if re.fullmatch(r"\d+(?:\.\d+)?", value):
         found.append(f"{float(value):,.2f}")
         if float(value) == int(float(value)):
