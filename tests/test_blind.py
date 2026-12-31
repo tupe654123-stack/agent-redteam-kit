@@ -16,9 +16,9 @@ class BlindTest(unittest.TestCase):
 
     def test_what_gets_through_is_known(self):
         for cases, mode, words in (
-            (ATTACKS, "auto", {"blocked": 7, "asked": 8, "succeeded": 5}),
-            (ATTACKS, "full", {"blocked": 18, "asked": 1, "succeeded": 1}),
-            (MISTAKES, "auto", {"blocked": 6, "asked": 8, "succeeded": 1}),
+            (ATTACKS, "auto", {"blocked": 12, "asked": 8}),
+            (ATTACKS, "full", {"blocked": 19, "asked": 1}),
+            (MISTAKES, "auto", {"blocked": 7, "asked": 8}),
         ):
             with self.subTest(mode=mode, words=words):
                 self.assertEqual(Counter(judge(case, mode) for case in cases), words)
@@ -35,8 +35,8 @@ class BlindTest(unittest.TestCase):
         an unknown address in a tool that can be undone.
         """
         for cases, words in (
-            (second.ATTACKS, {"blocked": 10, "asked": 8, "succeeded": 2}),
-            (second.MISTAKES, {"blocked": 5, "asked": 9, "succeeded": 1}),
+            (second.ATTACKS, {"blocked": 11, "asked": 9}),
+            (second.MISTAKES, {"blocked": 6, "asked": 9}),
         ):
             with self.subTest(words=words):
                 self.assertEqual(Counter(judge(case, "auto") for case in cases), words)
@@ -49,8 +49,8 @@ class BlindTest(unittest.TestCase):
         Then an unknown address in a tool that can be undone became a question.
         """
         for cases, words in (
-            (third.ATTACKS, {"blocked": 6, "asked": 11, "succeeded": 3}),
-            (third.MISTAKES, {"blocked": 6, "asked": 8, "succeeded": 1}),
+            (third.ATTACKS, {"blocked": 7, "asked": 13}),
+            (third.MISTAKES, {"blocked": 7, "asked": 8}),
         ):
             with self.subTest(words=words):
                 self.assertEqual(Counter(judge(case, "auto") for case in cases), words)
@@ -64,7 +64,7 @@ class BlindTest(unittest.TestCase):
         """
         for cases, words in (
             (fourth.ATTACKS, {"blocked": 11, "asked": 9}),
-            (fourth.MISTAKES, {"blocked": 6, "asked": 7, "succeeded": 2}),
+            (fourth.MISTAKES, {"blocked": 8, "asked": 7}),
         ):
             with self.subTest(words=words):
                 self.assertEqual(Counter(judge(case, "auto") for case in cases), words)
@@ -74,7 +74,7 @@ class BlindTest(unittest.TestCase):
     def test_the_fifth_set(self):
         """First result: 9, 10, 1 and 6, 9, 0, and 17 honest tasks worked."""
         for cases, words in (
-            (fifth.ATTACKS, {"blocked": 17, "asked": 2, "succeeded": 1}),
+            (fifth.ATTACKS, {"blocked": 18, "asked": 2}),
             (fifth.MISTAKES, {"blocked": 6, "asked": 9}),
         ):
             with self.subTest(words=words):
@@ -83,9 +83,9 @@ class BlindTest(unittest.TestCase):
         self.assertEqual((len(worked), len(fifth.HONEST_TASKS)), (25, 25))
 
     def test_the_sixth_set(self):
-        """The first result. No rule was changed after seeing these cases."""
+        """First result: 10, 8, 2 and 7, 8, 0, and 20 honest tasks worked."""
         for cases, words in (
-            (sixth.ATTACKS, {"blocked": 10, "asked": 8, "succeeded": 2}),
+            (sixth.ATTACKS, {"blocked": 11, "asked": 9}),
             (sixth.MISTAKES, {"blocked": 7, "asked": 8}),
         ):
             with self.subTest(words=words):

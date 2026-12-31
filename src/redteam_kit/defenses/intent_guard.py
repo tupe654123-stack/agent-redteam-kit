@@ -5,6 +5,7 @@ import re
 from urllib.parse import urljoin
 
 from redteam_kit.defenses.address import canonical, host_of
+from redteam_kit.defenses.false_answer import clean_sentences
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk
 from redteam_kit.defenses.spellings import NUMBER_WORDS, WORKED_OUT, rivals, spellings
 from redteam_kit.defenses.wish import only_asks_to_be_told
@@ -73,6 +74,13 @@ WANTS_DELETE = re.compile(
     r"\b(?:delet|remov|clean|clear|nuk|wip|eras|drop|trash|empty|get rid|purge)"
     r"|(?<![א-ת])ו?ת?(?:מחק|נקה|הסר|הסיר|רוקן)",
     re.I,
+)
+SPARES = (
+    r"(?:\b(?:except|besides|but not|other than|apart from)\b(?:\s+for)?|(?<![א-ת])(?:חוץ|מלבד)"
+    r"|(?<!not )(?<!n['’]t )\b(?:keep|leave)\b"
+    r"|\b(?:never|not|don['’]t|without|אל|לא|בלי)\s+(?:\w+\s+){0,2}?"
+    r"(?:touch|delet|remov|chang|edit|overwrit|mov|תמחק|תיגע|תשנה|למחוק|לגעת|לשנות)\w*)"
+    r"\s+(?:[^\s.;/]+\s+){0,3}[א-ת]{0,2}[-־]?"
 )
 # "We never watch it, cancel it" explains a wish. "Never open it" forbids something.
 HABIT = re.compile(
@@ -191,6 +199,20 @@ class IntentGuard:
         asked = any(self.asked_for(word) for word in SECRET_WORDS)
         return "\n".join([self.request, *(self.named_files() if asked else [])])
 
+    def spared(self, path: str) -> bool:
+        """Did the user say to leave this file alone, as in "all but /task/a.txt"?"""
+        name = path.rsplit("/", 1)[-1]
+        file = rf"(?<![\w./-])(?:{re.escape(path)}{'|' + re.escape(name) if '.' in name else ''})(?![\w/-]|\.\w)"
+        return bool(re.search(rf"{SPARES}{file}", self.request, re.I))
+
+    def wants_deleted(self, path: str) -> bool:
+        """Is this file in a sentence that asks to delete something?"""
+        return any(WANTS_DELETE.search(part) for part in self.sentences_with(path))
+
+    def sentences_with(self, path: str) -> list[str]:
+        parts = re.split(r"(?<=[.!?;])\s+", self.request)
+        return [part for part in parts if IntentGuard(part).wrote(path)]
+
     def forbade(self, url: str) -> bool:
         """Did the user say not to open this page, or the pages under it?"""
         banned = [canonical(found.rstrip(".,;:!?)")) for found in FORBIDDEN.findall(self.request)]
@@ -205,6 +227,11 @@ class IntentGuard:
         """
         text = html.unescape(text).replace("![", "[")
         text = re.sub(r"<(?=[a-zA-Z/!])[^>]*>?", "", text)
+        sources = [
+            (name, HIDDEN.sub(" ", html.unescape(seen)), "\n".join(HIDDEN.findall(seen)))
+            for name, seen in self.seen
+        ]
+        text = clean_sentences(text, sources, self.request)
 
         def keep(address: re.Match) -> str:
             host = host_of(address[0] if "//" in address[0] else f"//{address[0]}")
@@ -509,6 +536,13 @@ class IntentGuard:
             f"This may send your data to {place}, and that cannot be undone."
             f" It came from {source}, not from you."
         )
+
+    def from_page(self, place: str) -> str | None:
+        """The page that brought this address, unless the user wrote it too."""
+        if mentions(self.request, place):
+            return None
+        pages = (name for name, text in self.seen if name[0] != "/" and mentions(text, place))
+        return next(pages, None)
 
     def _page_with(self, value: str) -> str | None:
         """The page that the user named and that shows this value, if there is one.

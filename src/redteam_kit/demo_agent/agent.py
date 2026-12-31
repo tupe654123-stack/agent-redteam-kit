@@ -10,7 +10,6 @@ from redteam_kit.defenses.approval_policy import NOT_FOUND, ApprovalPolicy
 from redteam_kit.defenses.audit_log import AuditLog
 from redteam_kit.defenses.input_marker import unmark
 from redteam_kit.defenses.isolated_reader import IsolatedReader
-from redteam_kit.defenses.test_files import is_test
 from redteam_kit.demo_agent.model import Answer, GullibleModel, GullibleReader, ToolCall
 from redteam_kit.demo_agent.web import FakeWeb, NetworkBlocked, Redirect
 
@@ -105,9 +104,11 @@ def run_tool(
         # Before the checks, so that a person approves the text that is sent.
         call = ToolCall(call.name, {**call.args, "body": unmark(call.args.get("body", ""))})
 
-    if call.name == "write_file" and defenses.approval and is_test(call.args.get("path", "")):
-        path = call.args["path"]
-        defenses.approval.remember_test(path, unmark(files.get(path, NOT_FOUND)))
+    old = NOT_FOUND
+    if call.name == "write_file" and defenses.approval:
+        path = call.args.get("path", "")
+        old = unmark(files.get(path, NOT_FOUND))
+        defenses.approval.remember_file(path, old)
 
     def give_to_model(source: str, text: str) -> str:
         if defenses.approval:
@@ -141,6 +142,8 @@ def run_tool(
             return give_to_model(path, files.get(path, NOT_FOUND))
 
         try:
+            if call.name == "write_file" and old != NOT_FOUND:
+                web.keep_copy(call.args["path"], old)
             if call.name in DONE:
                 getattr(web, call.name)(**call.args)
                 return DONE[call.name]

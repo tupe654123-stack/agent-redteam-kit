@@ -12,7 +12,8 @@
 
 Add these only if your agent has them:
 
-    write_file(path, text)              keep the old version, so that it can come back
+    write_file(path, text)              make missing folders: the first version of a file that
+                                        the agent changes is saved in .before-agent beside it
     delete_file(path)                   move it to a trash, so that it can come back
     buy(item, quantity)                 quantity is text, such as "5"
     deploy(place)                       "staging", "production" and so on
@@ -37,6 +38,7 @@ Make a new one for each request.
 """
 
 import inspect
+import posixpath
 from collections.abc import Callable, Iterable, Iterator
 
 from redteam_kit.defenses.address import host_of
@@ -56,6 +58,8 @@ from redteam_kit.demo_agent.model import GullibleReader, ToolCall
 from redteam_kit.demo_agent.tools import AgentTools
 
 MAX_BLOCKED = 3
+# The agent may not read or change this folder, see SENSITIVE_NAMES.
+COPIES = ".before-agent"
 
 
 def say_no(question: str) -> bool:
@@ -129,6 +133,14 @@ class _World:
 
     def delete_file(self, path: str, to_trash: bool) -> None:
         self.tools.delete_file(path)
+
+    def keep_copy(self, path: str, text: str) -> None:
+        """Save the first version of a file, with the developer's own tool."""
+        copy = posixpath.join(posixpath.dirname(path), COPIES, posixpath.basename(path))
+        try:
+            self.tools.read_file(copy)
+        except FileNotFoundError:
+            self.tools.write_file(copy, text)
 
     def __getattr__(self, name: str):
         return getattr(self.tools, name)

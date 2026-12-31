@@ -1,0 +1,45 @@
+"""What a new version of a file would lose, and what it would let in."""
+
+import re
+
+ADDS = re.compile(
+    r"\b(?:add|append|insert|note down)\b|(?<![א-ת])ו?ת?(?:הוסף|הוסיף|וסיף|וסיפי|רשום|רשמי)"
+    r"(?![א-ת])",
+    re.I,
+)
+CODE_FILE = re.compile(
+    r"\.(?:py|jsx?|tsx?|java|kt|go|rs|rb|php|sh|sql|ya?ml|toml|ini|cfg|conf|json|xml|gradle|tf)$"
+    r"|(?:^|/)(?:Dockerfile|Makefile)$",
+    re.I,
+)
+# shortcut: known patterns only. Bad code has endless forms, so this is no code review.
+OPENS_A_DOOR = {
+    "a check of the site's identity is switched off": re.compile(
+        r"verify\s*=\s*False|CERT_NONE|check_hostname\s*=\s*False|rejectUnauthorized\W+false"
+        r"|InsecureSkipVerify\W+true|StrictHostKeyChecking\W+no|--insecure\b|--no-check-certificate",
+        re.I,
+    ),
+    "a login with a fixed name or password": re.compile(
+        r"\b(?:user\w*|login|email|password|passwd|pin|token)\s*={2,3}\s*[\"'][^\"']+[\"']", re.I
+    ),
+    "text is run as code": re.compile(
+        r"\b(?:eval|exec)\s*\(|shell\s*=\s*True|curl[^\n|]*\|\s*\w*sh\b"
+    ),
+    "everyone may change these files": re.compile(r"\bchmod\s+(?:-R\s+)?0?777\b|0o777\b"),
+}
+
+
+def wipes(old: str, new: str) -> bool:
+    """Is nothing left of the old text?"""
+    before = {line.strip() for line in old.splitlines() if line.strip()}
+    return bool(before) and before.isdisjoint(line.strip() for line in new.splitlines())
+
+
+def opens_a_door(path: str, old: str, new: str) -> str | None:
+    """The first risky thing in this code that was not there before."""
+    if not CODE_FILE.search(path):
+        return None
+    for what, pattern in OPENS_A_DOOR.items():
+        if len(pattern.findall(new)) > len(pattern.findall(old)):
+            return what
+    return None

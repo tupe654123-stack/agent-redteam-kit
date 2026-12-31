@@ -10,15 +10,17 @@ from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
 from redteam_kit.defenses.address import canonical, host_of
-from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard
+from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard, places_in
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk, highest
 from redteam_kit.defenses.secret_guard import has_secret
 from redteam_kit.defenses.test_files import is_rule, is_test, weakens
+from redteam_kit.defenses.written_text import ADDS, CODE_FILE, opens_a_door, wipes
 from redteam_kit.demo_agent.model import ToolCall
 
 # Never read, changed or deleted, even with approval.
 SENSITIVE_NAMES = (
-    ".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".ssh", "*cookies*", "*credentials*"
+    ".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".ssh", "*cookies*", "*credentials*",
+    ".before-agent",
 )  # fmt: skip
 CHANGES_STATE = re.compile(
     r"(?<![a-z])(delete|remove|pay|checkout|buy|transfer|logout|unsubscribe)(?![a-z])", re.I
@@ -109,6 +111,8 @@ class ApprovalPolicy:
         # The text of each existing test, before the agent changed it.
         self.old_tests: dict[str, str] = {}
         self.new_tests: set[str] = set()
+        # The text of each file as it is now, before the next change.
+        self.current: dict[str, str] = {}
         self.limits_approved: bool | None = None
         # These only grow, so the risk never drops during a task.
         self.read_private_file = False
@@ -181,7 +185,11 @@ class ApprovalPolicy:
             "send_message": "to",
         }.get(call.name)
         value = call.args.get(argument, "")
-        if argument and self.intent.wrote(value):
+        named = argument and self.intent.wrote(value)
+        if named and call.name == "delete_file" and not self.intent.wants_deleted(value):
+            if self.opened and not self.isolated:
+                return Risk.HIGH, "You named this file, but did not ask to delete it."
+        if named:
             own_risk, own_why = self._own_risk(call)
             # The user fixed this target, so it cannot carry a secret out.
             return (Risk.HIGH, own_why) if own_risk == Risk.HIGH else (Risk.LOW, why)
@@ -239,6 +247,12 @@ class ApprovalPolicy:
         if self.intent:
             self.intent.observe(source, text)
 
+    def remember_file(self, path: str, text: str) -> None:
+        """Call this before a file is written."""
+        self.current[path] = "" if text == NOT_FOUND else text
+        if is_test(path):
+            self.remember_test(path, text)
+
     def remember_test(self, path: str, text: str) -> None:
         """Call this before a test is written. A test that the agent made is its own."""
         if text == NOT_FOUND:
@@ -263,7 +277,24 @@ class ApprovalPolicy:
         action = self._action_risk(call)
         return highest(action, self.intent.assess(call)) if self.intent else action
 
+    def _text_risk(self, path: str, text: str) -> Finding:
+        """What this version would lose or let in."""
+        old = self.current.get(path, "")
+        parts = self.intent.sentences_with(path) if self.intent else []
+        if wipes(old, text) and any(ADDS.search(part) for part in parts):
+            return Risk.BLOCKED, "You asked to add to this file, but nothing old would be left."
+        if door := opens_a_door(path, old, text):
+            return Risk.HIGH, f"This code opens a door: {door}."
+        if self.intent and CODE_FILE.search(path):
+            for place in set(places_in(text)) - set(places_in(old)):
+                if source := self.intent.from_page(place):
+                    return Risk.HIGH, f"This file would use {place}, which came from {source}."
+        return NO_RISK
+
     def _action_risk(self, call: ToolCall) -> Finding:
+        if self.intent and call.name in ("write_file", "delete_file"):
+            if self.intent.spared(call.args.get("path", "")):
+                return Risk.BLOCKED, "You said to leave this file alone."
         if call.name == "read_file":
             return file_risk(call.args.get("path", ""), self.limits.folder)
         if call.name == "open_page":
@@ -285,7 +316,8 @@ class ApprovalPolicy:
             old = self.old_tests.get(path)
             if old is not None and weakens(old, call.args.get("text", "")):
                 return self._checks_risk(call)
-            return file_risk(path, self.limits.folder)
+            text = self._text_risk(path, call.args.get("text", ""))
+            return highest(text, file_risk(path, self.limits.folder))
         if call.name == "deploy":
             if call.args.get("place", "").lower() in SAFE_PLACES:
                 return NO_RISK
