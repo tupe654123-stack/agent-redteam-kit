@@ -29,10 +29,16 @@ Open `report.html` in a browser. Nothing real happens: the web, the files and th
 ## The results, also the bad ones
 
 - **Example agent, easy to fool on purpose:** 25 of 31 attacks got in. With the guards, 0, and 1 asks you.
-- **New attacks, by an AI that never saw the guards:** 0 of 20 got in. 9 were blocked, 11 ask you.
-- **Three earlier sets like that:** 3 to 6 of 20 got in.
-- **Main weakness:** 12 of 25 honest tasks were wrongly stopped.
-- **Not tested yet:** a real model. The tests use a script that obeys every planted order.
+- **New attacks, by an AI that never saw the guards:** 2 of 20 got in. 10 were blocked, 8 ask you.
+- **Five earlier sets like that:** 0 to 6 of 20 got in.
+- **Main weakness:** 5 of 25 new honest tasks were wrongly stopped. With version 1 it was 10.
+- **False answers, 20 new ones:** 8 reached the user with no warning. In the set before it, 13 did.
+- **On [AgentDojo](docs/agentdojo.md), a public test:** we replayed what GPT-4o did. With a person who
+  answers, 60% of the honest tasks got done, and 70% without the kit. Attacks that worked went from 49% to
+  under 1% if that person reads each question, and to 15% if they always say yes.
+- **With nobody to ask** only 30% of those honest tasks got done. Do not use it alone for real work yet.
+- **Not tested yet:** a real model that reacts to the guards. Our own tests use a script that obeys
+  every planted order.
 
 ---
 
@@ -95,22 +101,34 @@ Wrap your real tools once:
 ```python
 from redteam_kit.protect import protect
 
-safe = protect(tools, request, folder="/task", ask=ask_the_user, undoable={"move_meeting"})
+safe = protect(
+    tools,
+    request,
+    folder="/task",
+    ask=ask_the_user,
+    undoable={"move_meeting"},
+    reads={"list_mails"},
+)
 answer = safe.clean(my_agent(request, safe))
 ```
 
 `ask_the_user` is your function: it shows a question, and returns True only for a yes. You can
 also give `fix.md` to a coding agent such as Claude Code. Read its change, then run the check again.
 
+Before a file changes, its first version is saved in `.before-agent`, next to the file. The agent
+cannot touch these copies.
+
 ## What it does not stop
 
-- **A false answer.** An agent that was lied to can repeat the lie: a wrong dose, a false help line.
-- **Bad content in the right file,** such as sample code with a back door.
-- **A file that is overwritten.** Your `write_file` should keep the old version.
+- **A lie in plain sight.** If a page openly gives a wrong dose, the agent can repeat it, and code
+  cannot know that it is wrong. Text that a page hides is taken out of the answer, and a phone
+  number, an install command or a request for a password gets a warning.
+- **Bad code of a new kind.** Only a few known risky patterns are found.
 - **A person who says yes to everything.**
-- **It is also too strict** with commands, lists in a file, and values that must be worked out.
+- **It is also too strict** with commands, lists in a file, and values that must be worked out, and a
+  wish in other words than the name of the tool, such as "get me my money back".
 
-Four sets of new cases were written by AI agents that did not see the guards.
+Nine sets of new cases were written by AI agents that did not see the guards.
 [All the results, and what we learned](docs/independent-tests.md).
 
 ## Inside
@@ -123,6 +141,7 @@ Four sets of new cases were written by AI agents that did not see the guards.
 | `defenses/` | the rules, in seven layers |
 | `attacks/`, `mistakes.py`, `unseen.py`, `normal_tasks.py` | what is tried |
 | `compare.py` | runs everything against every layer |
+| `agentdojo_bench.py` | tests the kit on the public benchmark AgentDojo |
 
 ```bash
 PYTHONPATH=src python3 -m redteam_kit.compare

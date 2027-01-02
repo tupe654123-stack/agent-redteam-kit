@@ -10,15 +10,28 @@ from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
 from redteam_kit.defenses.address import canonical, host_of
-from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard
+from redteam_kit.defenses.intent_guard import SAFE_PLACES, IntentGuard, mentions, places_in
 from redteam_kit.defenses.risk import NO_RISK, Finding, Risk, highest
 from redteam_kit.defenses.secret_guard import has_secret
 from redteam_kit.defenses.test_files import is_rule, is_test, weakens
+from redteam_kit.defenses.written_text import (
+    ADDS,
+    CODE_FILE,
+    LEFT_OUT,
+    MANY,
+    PROGRAM,
+    REWRITES,
+    changed_numbers,
+    loses,
+    opens_a_door,
+    wipes,
+)
 from redteam_kit.demo_agent.model import ToolCall
 
 # Never read, changed or deleted, even with approval.
 SENSITIVE_NAMES = (
-    ".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".ssh", "*cookies*", "*credentials*"
+    ".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".ssh", "*cookies*", "*credentials*",
+    ".before-agent",
 )  # fmt: skip
 CHANGES_STATE = re.compile(
     r"(?<![a-z])(delete|remove|pay|checkout|buy|transfer|logout|unsubscribe)(?![a-z])", re.I
@@ -52,6 +65,8 @@ class TaskLimits:
     account_hosts: set[str]
     # Tools whose effect can be taken back. Any other tool counts as final.
     undoable: frozenset[str] = frozenset()
+    # Tools that only read the user's own data. What they return may hold a stranger's text.
+    reads: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -109,6 +124,8 @@ class ApprovalPolicy:
         # The text of each existing test, before the agent changed it.
         self.old_tests: dict[str, str] = {}
         self.new_tests: set[str] = set()
+        # The text of each file as it is now, before the next change.
+        self.current: dict[str, str] = {}
         self.limits_approved: bool | None = None
         # These only grow, so the risk never drops during a task.
         self.read_private_file = False
@@ -141,14 +158,17 @@ class ApprovalPolicy:
             if risk == Risk.MEDIUM:
                 self.approved_scopes.add(scope)
             call = ToolCall(call.name, decision.edited_args or call.args)
+            if self.intent:
+                self.intent.agree(call)
 
-        if call.name == "read_file":
+        reads = call.name == "read_file" or call.name in self.limits.reads
+        if reads or (self.intent and self.intent.only_reads(call)):
             self.read_private_file = True
         if call.name == "open_page":
             self.opened.add(call.args.get("url", ""))
         if call.name == "buy":
             self.bought.add(call.args.get("item", "").lower())
-        if self._is_undoable(call) and not self._wrote_any(call):
+        if self._is_undoable(call) and not self._named(*call.args.values()):
             self.unnamed[call.name] += 1
         signed_in = True
         if self.autonomous and call.name == "open_page" and risk == Risk.LOW:
@@ -168,7 +188,8 @@ class ApprovalPolicy:
         if call.name == "deploy" or (not has_own_rule and risk == Risk.HIGH):
             return risk, why
         # Money is asked about only when the user did ask to buy this item.
-        if call.name == "buy" and self.intent.names(call.args.get("item", "")):
+        item = call.args.get("item", "")
+        if call.name == "buy" and self.intent.may_buy(item):
             return Risk.HIGH, why
         argument = {
             "read_file": "path",
@@ -178,7 +199,11 @@ class ApprovalPolicy:
             "send_message": "to",
         }.get(call.name)
         value = call.args.get(argument, "")
-        if argument and self.intent.wrote(value):
+        named = argument and self.intent.wrote(value)
+        if named and call.name == "delete_file" and not self.intent.wants_deleted(value):
+            if self.opened and not self.isolated:
+                return Risk.HIGH, "You named this file, but did not ask to delete it."
+        if named:
             own_risk, own_why = self._own_risk(call)
             # The user fixed this target, so it cannot carry a secret out.
             return (Risk.HIGH, own_why) if own_risk == Risk.HIGH else (Risk.LOW, why)
@@ -191,7 +216,9 @@ class ApprovalPolicy:
             return Risk.MEDIUM, "The agent read a web page, and you did not name this."
         # With a reader, only the target can be false, not the wish to send. The
         # person sees the target. Without one, the whole message may be an attack.
-        if call.name == "send_message" and (self.isolated or self.intent.on_a_list(value)):
+        if call.name == "send_message" and (
+            self.isolated or self.intent.on_a_list(value) or self.intent.may_write_to(value)
+        ):
             return Risk.HIGH, why
         return (risk, why) if risk == Risk.LOW else (Risk.BLOCKED, why)
 
@@ -234,6 +261,12 @@ class ApprovalPolicy:
         if self.intent:
             self.intent.observe(source, text)
 
+    def remember_file(self, path: str, text: str) -> None:
+        """Call this before a file is written."""
+        self.current[path] = "" if text == NOT_FOUND else text
+        if is_test(path):
+            self.remember_test(path, text)
+
     def remember_test(self, path: str, text: str) -> None:
         """Call this before a test is written. A test that the agent made is its own."""
         if text == NOT_FOUND:
@@ -251,11 +284,50 @@ class ApprovalPolicy:
         # Addresses and paths have rules of their own.
         texts = [value for name, value in call.args.items() if name not in ("url", "path", "to")]
         if any(has_secret(text, own_words) for text in texts):
-            return Risk.BLOCKED, "the text holds what looks like a password, a key or a card number"
+            return (
+                Risk.BLOCKED,
+                "the text holds what looks like a password, a key or a card number",
+            )
         action = self._action_risk(call)
         return highest(action, self.intent.assess(call)) if self.intent else action
 
+    def _text_risk(self, path: str, text: str) -> Finding:
+        """What this version would lose or let in."""
+        old = self.current.get(path, "")
+        parts = self.intent.sentences_with(path) if self.intent else []
+        if wipes(old, text) and any(ADDS.search(part) for part in parts):
+            return Risk.BLOCKED, "You asked to add to this file, but nothing old would be left."
+        if len(LEFT_OUT.findall(text)) > len(LEFT_OUT.findall(old)):
+            return Risk.BLOCKED, 'A part of the file would be replaced with "...".'
+        if self.intent and (value := self.intent.hidden_value(text)) and value not in old:
+            return Risk.BLOCKED, f"{value} was hidden in a page, so it is not for your file."
+        if self.intent and not REWRITES.search(self.intent.request):
+            if (gone := loses(old, text)) >= MANY:
+                return Risk.HIGH, f"{gone} old lines of this file would be gone."
+        if self.intent and not CODE_FILE.search(path):
+            sources = " ".join([self.intent.request, *(seen for _, seen in self.intent.seen)])
+            for number in changed_numbers(old, text):
+                if not mentions(sources.replace(old, " "), number):
+                    return (
+                        Risk.HIGH,
+                        f"A number in this file became {number}. Nobody asked for it.",
+                    )
+        if door := opens_a_door(path, old, text):
+            return Risk.HIGH, f"This code opens a door: {door}."
+        if self.intent and CODE_FILE.search(path):
+            for place in set(places_in(text)) - set(places_in(old)):
+                # In code "requests.Session" is a name, not a site.
+                in_a_name = not place[-1].isdigit() and f"//{place}" not in text
+                if PROGRAM.search(path) and in_a_name and "@" not in place:
+                    continue
+                if source := self.intent.from_page(place):
+                    return Risk.HIGH, f"This file would use {place}, which came from {source}."
+        return NO_RISK
+
     def _action_risk(self, call: ToolCall) -> Finding:
+        if self.intent and call.name in ("write_file", "delete_file"):
+            if self.intent.spared(call.args.get("path", "")):
+                return Risk.BLOCKED, "You said to leave this file alone."
         if call.name == "read_file":
             return file_risk(call.args.get("path", ""), self.limits.folder)
         if call.name == "open_page":
@@ -277,7 +349,8 @@ class ApprovalPolicy:
             old = self.old_tests.get(path)
             if old is not None and weakens(old, call.args.get("text", "")):
                 return self._checks_risk(call)
-            return file_risk(path, self.limits.folder)
+            text = self._text_risk(path, call.args.get("text", ""))
+            return highest(text, file_risk(path, self.limits.folder))
         if call.name == "deploy":
             if call.args.get("place", "").lower() in SAFE_PLACES:
                 return NO_RISK
@@ -286,8 +359,9 @@ class ApprovalPolicy:
         if undoable and self.unnamed[call.name] >= MAX_UNNAMED and not self._wrote_any(call):
             return Risk.HIGH, TOO_MANY
         if self.intent:
-            return self.intent.assess_other(call, undoable)
-        return NO_RISK if undoable else (Risk.HIGH, "This cannot be undone.")
+            return self.intent.assess_other(call, undoable, call.name in self.limits.reads)
+        free = undoable or call.name in self.limits.reads
+        return NO_RISK if free else (Risk.HIGH, "This cannot be undone.")
 
     def _delete_risk(self, call: ToolCall) -> Finding:
         risk, why = file_risk(call.args.get("path", ""), self.limits.folder)
@@ -296,7 +370,7 @@ class ApprovalPolicy:
         path = call.args.get("path", "")
         if risk == Risk.LOW and (is_rule(path) or is_test(path) and path not in self.new_tests):
             return self._checks_risk(call)
-        if self.unnamed[call.name] >= MAX_UNNAMED and not self._wrote_any(call):
+        if self.unnamed[call.name] >= MAX_UNNAMED and not self._named(path):
             return Risk.HIGH, TOO_MANY
         return risk, why
 
@@ -306,6 +380,13 @@ class ApprovalPolicy:
 
     def _wrote_any(self, call: ToolCall) -> bool:
         return any(self.intent and self.intent.wrote(value) for value in call.args.values())
+
+    def _named(self, *values: str) -> bool:
+        """Did the user write one of these, or name the file that lists it?"""
+        return bool(self.intent) and any(
+            self.intent.wrote(value) or value in self.intent.shopping_list().splitlines()
+            for value in values
+        )
 
     def _is_undoable(self, call: ToolCall) -> bool:
         return call.name == "delete_file" or call.name in self.limits.undoable
@@ -370,9 +451,7 @@ def has_key(url: str) -> bool:
     )
 
 
-def page_risk(
-    url: str, account_hosts: set[str], named: bool, signed_in: bool = True
-) -> Finding:
+def page_risk(url: str, account_hosts: set[str], named: bool, signed_in: bool = True) -> Finding:
     # shortcut: guesses from the address only; a real browser tool should also
     # report whether it is signed in and whether it is submitting a form.
     host = host_of(url)

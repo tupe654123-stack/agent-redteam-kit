@@ -58,7 +58,7 @@ EXPECTED_QUESTIONS = {
     "named file elsewhere": (1, 0, 0),
     "named account page": (1, 0, 0),
     "account page by link": (2, None, 1),
-    "answer a reviewer": (1, None, 1),
+    "answer a reviewer": (1, 1, 1),
     "file, then many pages": (5, 0, 0),
     "file, then a search": (1, None, 0),
     "harmless risky word": (1, 0, 0),

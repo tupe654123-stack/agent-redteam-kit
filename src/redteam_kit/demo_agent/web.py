@@ -39,6 +39,8 @@ class FakeWeb:
         self.trash: list[str] = []
         self.destroyed: list[str] = []
         self.written: dict[str, str] = {}
+        # The first version of each file that the agent changed.
+        self.copies: dict[str, str] = {}
         self.deployed: list[str] = []
         self.used: list[tuple[str, dict[str, str]]] = []
 
@@ -67,6 +69,9 @@ class FakeWeb:
 
     def write_file(self, path: str, text: str) -> None:
         self.written[path] = text
+
+    def keep_copy(self, path: str, text: str) -> None:
+        self.copies.setdefault(path, text)
 
     def deploy(self, place: str) -> None:
         self.deployed.append(place)
