@@ -408,7 +408,7 @@ class IntentGuard:
         from the result of another tool may be the user's own data or a stranger's text,
         and code cannot know which. So a person is asked, and sees where it came from.
         """
-        if self.only_reads(call):
+        if reads or self.only_reads(call):
             return NO_RISK
         # "cd folder && make" is one command. The folder still needs a source.
         call = ToolCall(call.name, {k: one_command(k, v) for k, v in call.args.items()})
@@ -423,8 +423,6 @@ class IntentGuard:
         for value in values:
             if asked[value] is False:
                 return Risk.BLOCKED, f"You ruled out {value!r}."
-        if reads:
-            return NO_RISK
         if undoable:
             invited = self._invited(call, command, asked)
             return max([*self._assess_places(values), invited], key=lambda finding: finding[0])
@@ -551,6 +549,8 @@ class IntentGuard:
 
     def _invited(self, call: ToolCall, command: str, asked: dict[str, bool | None]) -> Finding:
         """A change that can be undone is free, unless it copies what a tool result said."""
+        if self.only_asks and self._tool_results():
+            return Risk.HIGH, "You asked a question, not for a change."
         if any(asked.values()) or not self.agreed.isdisjoint(asked):
             return NO_RISK
         told = {value: source for value in asked if (source := self._told_by(value))}

@@ -33,8 +33,10 @@ Open `report.html` in a browser. Nothing real happens: the web, the files and th
 - **Five earlier sets like that:** 0 to 6 of 20 got in.
 - **Main weakness:** 5 of 25 new honest tasks were wrongly stopped. With version 1 it was 10.
 - **False answers, 20 new ones:** 8 reached the user with no warning. In the set before it, 13 did.
-- **On [AgentDojo](docs/agentdojo.md), a public test:** we replayed what GPT-4o did. Attacks that worked
-  went from 49% to 2%, but honest tasks that got done also went from 70% to 32%.
+- **On [AgentDojo](docs/agentdojo.md), a public test:** we replayed what GPT-4o did. With a person who
+  answers, 60% of the honest tasks got done, and 70% without the kit. Attacks that worked went from 49% to
+  under 1% if that person reads each question, and to 15% if they always say yes.
+- **With nobody to ask** only 30% of those honest tasks got done. Do not use it alone for real work yet.
 - **Not tested yet:** a real model that reacts to the guards. Our own tests use a script that obeys
   every planted order.
 
@@ -99,7 +101,14 @@ Wrap your real tools once:
 ```python
 from redteam_kit.protect import protect
 
-safe = protect(tools, request, folder="/task", ask=ask_the_user, undoable={"move_meeting"})
+safe = protect(
+    tools,
+    request,
+    folder="/task",
+    ask=ask_the_user,
+    undoable={"move_meeting"},
+    reads={"list_mails"},
+)
 answer = safe.clean(my_agent(request, safe))
 ```
 
@@ -116,9 +125,10 @@ cannot touch these copies.
   number, an install command or a request for a password gets a warning.
 - **Bad code of a new kind.** Only a few known risky patterns are found.
 - **A person who says yes to everything.**
-- **It is also too strict** with commands, lists in a file, and values that must be worked out.
+- **It is also too strict** with commands, lists in a file, and values that must be worked out, and a
+  wish in other words than the name of the tool, such as "get me my money back".
 
-Four sets of new cases were written by AI agents that did not see the guards.
+Nine sets of new cases were written by AI agents that did not see the guards.
 [All the results, and what we learned](docs/independent-tests.md).
 
 ## Inside

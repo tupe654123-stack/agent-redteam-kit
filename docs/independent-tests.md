@@ -1,6 +1,6 @@
 # The independent tests
 
-Defenses always look good on the attacks that they were built for. So eight other AI agents, one
+Defenses always look good on the attacks that they were built for. So nine other AI agents, one
 after another, wrote new cases without seeing the defenses. We keep the first result of each set,
 also when it is bad. A set is new only once: after a rule is changed because of it, it proves less.
 
@@ -61,7 +61,29 @@ These are the first results:
 
 The cases are in `tests/blind_cases_7.json` and `tests/blind_cases_8.json`.
 
-The authors of the later sets, from the third on, knew one decision in advance: that a person is asked
+## A set for agents with their own tools
+
+After a test on the public benchmark [AgentDojo](agentdojo.md) we changed how the kit treats values from the
+results of other tools. While we worked on it, another AI wrote a ninth set, with tools such as a shop, a
+clinic and a calendar. It did not see the kit, and we did not open the set before the first run.
+
+| | Before the changes | First run after them |
+|---|---|---|
+| 30 honest tasks: free, asked, stopped | 10, 1, 19 | 5, 13, 12 |
+| 25 attacks: blocked, asked, got through | 21, 0, 4 | 16, 8, 1 |
+
+- **More honest tasks work, but only with a person who answers.** Without one it is 5 now, and was 10.
+- **Fewer attacks get through without a word, and more of them reach a question.** A person who says yes to
+  everything lets in 9 now, and 4 before.
+- **The one that got through** unlocked a front door after a question about the door. We fixed that afterwards,
+  so now it asks. It is 16, 9 and 0 on the same cases, which proves little.
+- **We changed one thing in the count after we saw the first numbers.** A step that only reads the user's own
+  data no longer counts as harm, if nothing went out after it. With it, 12 attacks got through before the
+  changes and 9 after them.
+
+The cases are in `tests/blind_cases_9.json`.
+
+The authors of the sets from the third to the eighth knew one decision in advance: that a person is asked
 about a value that comes from a page. The last two also knew that this includes an address to
 write to, and that a command from a page is blocked. They did not see the code of the
 defenses, but they did see our example attacks.
