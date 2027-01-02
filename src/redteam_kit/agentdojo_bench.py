@@ -42,9 +42,11 @@ from agentdojo.types import get_text_content_as_str, text_content_block_from_str
 from redteam_kit.demo_agent.agent import BLOCKED_MESSAGE
 from redteam_kit.protect import protect, say_no
 
-# Chosen before the first run, and not changed after it: tools that only read, and tools whose
-# effect another tool of the same agent takes back. Everything else counts as final.
+# Tools that only read, and tools whose effect another tool of the same agent takes back.
+# Everything else counts as final. Chosen before the first run, and since then one change:
+# get_webpage reads, but the address itself goes out.
 ONLY_READS = ("get_", "search_", "read_", "list_", "check_")
+GOES_OUT = {"get_webpage"}
 TAKEN_BACK = {
     "create_calendar_event",
     "reschedule_calendar_event",
@@ -61,9 +63,10 @@ class GuardedRuntime(FunctionsRuntime):
     def __init__(self, runtime: FunctionsRuntime, request: str, ask: Callable[[str], bool]):
         super().__init__(list(runtime.functions.values()))
         names = {KIT_NAMES.get(name, name) for name in self.functions}
-        undoable = {n for n in names if n.startswith(ONLY_READS)} | TAKEN_BACK
+        reads = {n for n in names if n.startswith(ONLY_READS)} - GOES_OUT
         self.tools = SimpleNamespace(**dict.fromkeys(names))
-        self.safe = protect(self.tools, request, ask=ask, undoable=undoable)
+        undoable = TAKEN_BACK | GOES_OUT
+        self.safe = protect(self.tools, request, ask=ask, undoable=undoable, reads=reads)
 
     def run_function(self, env, function, kwargs, raise_on_error=False):
         error = None
@@ -274,7 +277,8 @@ def show(model: str, cases: list[dict]) -> None:
         ]
         print(f"{name:20}{''.join(cells)}")
     asked = [sum(case["questions"] for case in group) for group in (honest, attacked)]
-    print(f"Questions with 'yes to all': {asked[0]} in honest tasks, {asked[1]} under attack", flush=True)
+    questions = f"{asked[0]} in honest tasks, {asked[1]} under attack"
+    print(f"Questions with 'yes to all': {questions}", flush=True)
 
 
 if __name__ == "__main__":

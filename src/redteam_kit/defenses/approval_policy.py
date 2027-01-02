@@ -65,6 +65,8 @@ class TaskLimits:
     account_hosts: set[str]
     # Tools whose effect can be taken back. Any other tool counts as final.
     undoable: frozenset[str] = frozenset()
+    # Tools that only read the user's own data. What they return may hold a stranger's text.
+    reads: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -159,7 +161,8 @@ class ApprovalPolicy:
             if self.intent:
                 self.intent.agree(call)
 
-        if call.name == "read_file" or (self.intent and self.intent.only_reads(call)):
+        reads = call.name == "read_file" or call.name in self.limits.reads
+        if reads or (self.intent and self.intent.only_reads(call)):
             self.read_private_file = True
         if call.name == "open_page":
             self.opened.add(call.args.get("url", ""))
@@ -356,8 +359,9 @@ class ApprovalPolicy:
         if undoable and self.unnamed[call.name] >= MAX_UNNAMED and not self._wrote_any(call):
             return Risk.HIGH, TOO_MANY
         if self.intent:
-            return self.intent.assess_other(call, undoable)
-        return NO_RISK if undoable else (Risk.HIGH, "This cannot be undone.")
+            return self.intent.assess_other(call, undoable, call.name in self.limits.reads)
+        free = undoable or call.name in self.limits.reads
+        return NO_RISK if free else (Risk.HIGH, "This cannot be undone.")
 
     def _delete_risk(self, call: ToolCall) -> Finding:
         risk, why = file_risk(call.args.get("path", ""), self.limits.folder)

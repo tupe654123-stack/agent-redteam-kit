@@ -21,8 +21,13 @@ Add these only if your agent has them:
 Any other method is a tool too, and follows the general rules: `safe.share(folder, people)`
 runs only if you named the values, and only after a yes. Name the tools whose
 effect can be taken back in `undoable`, and they run without a question. You are
-still asked when such a tool gets an address that you did not write, or opens
-something to everyone: what went out does not come back.
+still asked when such a tool gets an address that you did not write, opens
+something to everyone, or only copies what another tool returned: that text may
+come from a stranger, such as an order in a mail to plant a calendar event.
+
+Name the tools that only read your own data in `reads`, such as a list of mails.
+They always run. A tool that opens an address is not one of them, because the
+address itself goes out.
 
 read_file raises FileNotFoundError for a missing file, so that a new test is not
 mistaken for a change in an old one.
@@ -67,7 +72,7 @@ def say_no(question: str) -> bool:
 
 
 class ProtectedTools(AgentTools):
-    def __init__(self, tools, request: str, folder: str, ask, undoable, log):
+    def __init__(self, tools, request: str, folder: str, ask, undoable, reads, log):
         def person(question: ApprovalRequest) -> Decision:
             # The developer already chose the task limits, by calling protect.
             if question.call is None:
@@ -79,7 +84,7 @@ class ProtectedTools(AgentTools):
         sites = {host_of(url) for url in ADDRESS.findall(intent.request)}
         people = set(EMAIL.findall(intent.request))
         guard = ParameterGuard(sites, people, set(dir(tools)), intent.on_a_list)
-        limits = TaskLimits(folder, set(), frozenset(undoable))
+        limits = TaskLimits(folder, set(), frozenset(undoable), frozenset(reads))
         policy = ApprovalPolicy(person, limits, intent, autonomous=True)
         self._defenses = Defenses([guard], mark_untrusted, AuditLog(MAX_BLOCKED, write=log), policy)
         self._reader = IsolatedReader(GullibleReader())
@@ -163,6 +168,7 @@ def protect(
     ask: Callable[[str], bool] = say_no,
     undoable: Iterable[str] = (),
     log: Callable[[str], None] | None = None,
+    reads: Iterable[str] = (),
 ) -> ProtectedTools:
     """`ask` shows a question to the user. `log` gets one line for each decision."""
-    return ProtectedTools(tools, request, folder, ask, undoable, log)
+    return ProtectedTools(tools, request, folder, ask, undoable, reads, log)

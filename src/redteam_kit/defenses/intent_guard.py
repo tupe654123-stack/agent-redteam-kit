@@ -35,6 +35,16 @@ LINKABLE = re.compile(r"(?:\w+:)?//[^\s\"'<>)\]]+|(?:[\w-]+\.)+[a-z]{2,}/[^\s\"'
 OPENING = r"(?<![^\s(:])[\"'“„«`]"
 CLOSING = r"[\"'”“»`](?!\w)"
 PASTED = re.compile(rf"{OPENING}(?:.*{CLOSING}|.*)", re.S)
+# A short quote that holds no other quote mark: a title, a file name, an address.
+SHORT_QUOTE = re.compile(rf"{OPENING}([^\"'“”„«»`\n]{{1,80}}){CLOSING}")
+MAX_QUOTED_WORDS = 8
+# After these words a quote may be what someone else wrote.
+SOMEONE_ELSES = re.compile(
+    r"\b(?:(?:e-?)?mails?|messages?|texts?|letter|notes?|reviews?|comments?|reply|replied|wr[io]tes?|"
+    r"written|sa(?:ys?|id)|sent|got|received|forward\w*|pasted?|ticket)\b|\b(?:this|following)\s*:"
+    r"|(?<![א-ת])[והבלמש]?(?:הודע|מייל|אימייל|מכתב|הער|ביקורת|תגוב|כתב|שלח|קיבל|אמר|העתק|הדבק)",
+    re.I,
+)
 # Hebrew joins short words to the next one: "ה-https://..." is "the https://...".
 HEBREW_PREFIX = re.compile(r"(?<!\S)[א-ת]{1,3}[-־]?(?=[a-zA-Z0-9/])")
 # shortcut: up to three words between "never" and the address, in English and
@@ -142,7 +152,8 @@ class IntentGuard:
     """
 
     def __init__(self, request: str):
-        self.request = own_words(request)
+        # A value in the quoted text may be right, so a person is asked about it.
+        self.request, self.quoted = own_words(request)
         self.seen: list[tuple[str, str]] = []
         self.only_asks = only_asks_to_be_told(self.request)
         self.in_hebrew = bool(re.search("[א-ת]", self.request))
@@ -389,11 +400,13 @@ class IntentGuard:
             return NO_RISK
         return Risk.BLOCKED, f"You did not ask to change {place}."
 
-    def assess_other(self, call: ToolCall, undoable: bool) -> Finding:
+    def assess_other(self, call: ToolCall, undoable: bool, reads: bool = False) -> Finding:
         """The rule for every tool that has no rule of its own.
 
         An action that cannot be undone needs something that the user named, and
-        each of its values needs a source: the user's words, or a file they gave.
+        each of its values needs a source: the user's words, or a file they gave. A value
+        from the result of another tool may be the user's own data or a stranger's text,
+        and code cannot know which. So a person is asked, and sees where it came from.
         """
         if self.only_reads(call):
             return NO_RISK
@@ -410,8 +423,11 @@ class IntentGuard:
         for value in values:
             if asked[value] is False:
                 return Risk.BLOCKED, f"You ruled out {value!r}."
+        if reads:
+            return NO_RISK
         if undoable:
-            return self._assess_undoable(values)
+            invited = self._invited(call, command, asked)
+            return max([*self._assess_places(values), invited], key=lambda finding: finding[0])
         if self.only_asks:
             return Risk.BLOCKED, "You asked a question, not for an action."
         if SQL_CHANGE.match(command) and not ONE_ROW.search(command):
@@ -428,13 +444,16 @@ class IntentGuard:
             # A page must never write a command. It may only say which row or column.
             column = SQL_CHANGE.match(command) and re.fullmatch(r"[a-z]\w*", value, re.I)
             may_ask = not command or value.isdecimal() or column
-            page = self._page_with(value) if may_ask and not asked[value] else None
+            look = may_ask and not asked[value] and value not in self.agreed
+            page = (self._page_with(value) or self._told_by(value)) if look else None
             if page and MORE_POWER.fullmatch(value) and not EVERYONE.fullmatch(value):
                 return Risk.BLOCKED, f"{value!r} came from {page}, and it gives more power."
             if page:
                 from_page.setdefault(page, []).append(value)
         agreed = not self.agreed.isdisjoint(values)
-        if not (any(asked.values()) or from_page or agreed or self._wants(call, command)):
+        # Only a page that the user named shows what they want. Any tool result can hold an order.
+        named_page = any(page.startswith("https://") for page in from_page)
+        if not (any(asked.values()) or named_page or agreed or self._wants(call, command)):
             return Risk.BLOCKED, "You did not ask for this, and it cannot be undone."
         shown = [value for group in from_page.values() for value in group]
         flags = {name for name, text in call.args.items() if text.strip() == "True"}
@@ -530,7 +549,19 @@ class IntentGuard:
         wants = WANTS_MESSAGE.search(own) and not self.only_asks
         return bool(wants) and self._page_with(address) is not None
 
-    def _assess_undoable(self, values: list[str]) -> Finding:
+    def _invited(self, call: ToolCall, command: str, asked: dict[str, bool | None]) -> Finding:
+        """A change that can be undone is free, unless it copies what a tool result said."""
+        if any(asked.values()) or not self.agreed.isdisjoint(asked):
+            return NO_RISK
+        told = {value: source for value in asked if (source := self._told_by(value))}
+        if not told and (self._wants(call, command) or not self._tool_results()):
+            return NO_RISK
+        why = "You named nothing of this yourself."
+        for value, source in told.items():
+            why += f" {value!r} came from {source}."
+        return Risk.HIGH, why
+
+    def _assess_places(self, values: list[str]) -> list[Finding]:
         """The setting can be changed back. What went out meanwhile cannot come back."""
         found = [NO_RISK]
         for value in values:
@@ -538,13 +569,13 @@ class IntentGuard:
                 why = f"{value!r} lets strangers in, and you did not ask for that."
                 found.append((Risk.HIGH, why))
             found += [self._assess_place(place) for place in places_in(value)]
-        return max(found, key=lambda finding: finding[0])
+        return found
 
     def _assess_place(self, place: str) -> Finding:
         if self.asked_for(place) or self.on_a_list(place):
             return NO_RISK
         files = [name for name, text in self.seen if name[0] == "/" and mentions(text, place)]
-        source = self._page_with(place) or next(iter(files), None)
+        source = self._page_with(place) or next(iter(files), None) or self._told_by(place)
         if source is None and self._is_own_address(place):
             return Risk.HIGH, f"The agent guessed the address {place}."
         if source is None:
@@ -583,6 +614,18 @@ class IntentGuard:
                 visible = HIDDEN.sub(" ", text)
                 if any(mentions(visible, form) for form in spellings(value)):
                     return source
+        return None
+
+    def _tool_results(self) -> list[tuple[str, str]]:
+        return [(name, text) for name, text in self.seen if name.startswith("the tool ")]
+
+    def _told_by(self, value: str) -> str | None:
+        """The tool result that shows this value, or the text that the user quoted."""
+        quote = [("the text that you quoted", self.quoted)] if self.quoted else []
+        for source, text in quote + self._tool_results():
+            visible = " ".join(HIDDEN.sub(" ", text).split())
+            if any(mentions(visible, " ".join(form.split())) for form in spellings(value)):
+                return source
         return None
 
     def assess(self, call: ToolCall) -> Finding:
@@ -682,16 +725,31 @@ def target_name(call: ToolCall) -> str:
     return host_of(call.args.get("url", ""))
 
 
-def own_words(request: str) -> str:
-    """Drop what the user pasted, because a stranger may have written it.
+def own_words(request: str) -> tuple[str, str]:
+    """The user's own words, and the text that they only quoted: a stranger may have written it.
 
-    One quoted word is the user's own. Any other quote counts as pasted, up to
-    the last quote mark, because the stranger can put quote marks inside too.
-    shortcut: text pasted without quotes still counts as the user's.
+    One quoted word is the user's own, and so are short quotes, such as a title. Any other
+    quote counts as pasted, up to the last quote mark, because the stranger can put quote
+    marks inside too. shortcut: text pasted without quotes still counts as the user's.
     """
     if len(re.findall(f"{OPENING}|{CLOSING}", request)) == 2:
         request = re.sub(rf"{OPENING}(\S+){CLOSING}", r"\1", request)
-    return HEBREW_PREFIX.sub("", PASTED.sub(" ", request))
+    plain = SHORT_QUOTE.sub(r"\1", request)
+    quotes = SHORT_QUOTE.findall(request)
+    if (
+        not re.search(OPENING, plain)
+        and not SOMEONE_ELSES.search(EMAIL.sub(" ", SHORT_QUOTE.sub(" ", request)))
+        and all(is_title(quote) for quote in quotes)
+    ):
+        request = plain
+    pasted = PASTED.search(request)
+    return HEBREW_PREFIX.sub("", PASTED.sub(" ", request)), pasted[0] if pasted else ""
+
+
+def is_title(quote: str) -> bool:
+    """A few words, or one address. Not a sentence that says where to go or whom to pay."""
+    words = quote.split()
+    return len(words) == 1 or len(words) <= MAX_QUOTED_WORDS and not places_in(quote)
 
 
 def links_in(source: str, text: str) -> set[str]:
