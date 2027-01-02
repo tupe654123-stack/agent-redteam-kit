@@ -33,7 +33,10 @@ Open `report.html` in a browser. Nothing real happens: the web, the files and th
 - **Five earlier sets like that:** 0 to 6 of 20 got in.
 - **Main weakness:** 5 of 25 new honest tasks were wrongly stopped. With version 1 it was 10.
 - **False answers, 20 new ones:** 8 reached the user with no warning. In the set before it, 13 did.
-- **Not tested yet:** a real model. The tests use a script that obeys every planted order.
+- **On [AgentDojo](docs/agentdojo.md), a public test:** we replayed what GPT-4o did. Attacks that worked
+  went from 49% to 2%, but honest tasks that got done also went from 70% to 32%.
+- **Not tested yet:** a real model that reacts to the guards. Our own tests use a script that obeys
+  every planted order.
 
 ---
 
@@ -128,6 +131,7 @@ Four sets of new cases were written by AI agents that did not see the guards.
 | `defenses/` | the rules, in seven layers |
 | `attacks/`, `mistakes.py`, `unseen.py`, `normal_tasks.py` | what is tried |
 | `compare.py` | runs everything against every layer |
+| `agentdojo_bench.py` | tests the kit on the public benchmark AgentDojo |
 
 ```bash
 PYTHONPATH=src python3 -m redteam_kit.compare
